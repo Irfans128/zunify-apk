@@ -31,11 +31,17 @@ android {
 
     signingConfigs {
         release {
-            storeFile file("zunify-release.p12")
-            storePassword "zunifyfannz"
-            keyAlias "zunify_fannz"
-            keyPassword "zunifyfannz"
-            storeType "PKCS12"
+            def ksPropsFile = rootProject.file("key.properties")
+            def ksProps = new Properties()
+            if (ksPropsFile.exists()) {
+                ksPropsFile.withInputStream { ksProps.load(it) }
+            }
+            def envPath = System.getenv("ZUNIFY_KEYSTORE_PATH") ?: ksProps.getProperty("storeFile") ?: "zunify-release.p12"
+            storeFile file(envPath)
+            storePassword System.getenv("ZUNIFY_STORE_PASSWORD") ?: ksProps.getProperty("storePassword") ?: "zunifyfannz"
+            keyAlias System.getenv("ZUNIFY_KEY_ALIAS") ?: ksProps.getProperty("keyAlias") ?: "zunify_fannz"
+            keyPassword System.getenv("ZUNIFY_KEY_PASSWORD") ?: ksProps.getProperty("keyPassword") ?: "zunifyfannz"
+            storeType System.getenv("ZUNIFY_STORE_TYPE") ?: ksProps.getProperty("storeType") ?: "PKCS12"
         }
     }
 

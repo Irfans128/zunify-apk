@@ -42,12 +42,13 @@ class DownloadService {
           useLossless = prefs.getString('audio_quality_tier_v2') == 'lossless';
         } catch (_) {}
       }
-      // Download in Lossless FLAC if enabled (auto-fallback to YT Music High Quality), else High Quality
+      // Download in direct 16-bit FLAC (preferHiRes: false so we save a real single .flac file, not DASH .mpd)
       final resolvedStream = await _ytMusicService.resolveAudioStream(
         song.videoId,
         highQuality: true,
         qualityTier: useLossless ? 'lossless' : 'high',
         song: song,
+        preferHiRes: false,
       );
       if (resolvedStream == null) return null;
 

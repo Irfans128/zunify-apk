@@ -159,4 +159,49 @@ class EqualizerService {
       });
     } catch (_) {}
   }
+
+  /// Hardware Android `LoudnessEnhancer` for Audio Normalization / Volume Leveling
+  Future<void> setLoudnessEnhancer({
+    required bool enabled,
+    required int gainMb,
+  }) async {
+    try {
+      await _channel.invokeMethod('setLoudnessEnhancer', {
+        'enabled': enabled,
+        'gainMb': gainMb.clamp(0, 750),
+      });
+    } catch (_) {}
+  }
+
+  /// Queries real Android 14+ USB DAC & Bit-Perfect Mixer availability
+  Future<Map<String, dynamic>> getUsbDacStatus() async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('getUsbDacStatus');
+      if (raw is Map) {
+        return Map<String, dynamic>.from(raw);
+      }
+    } catch (_) {}
+    return const {
+      'supportedApi': false,
+      'usbConnected': false,
+      'dacName': '',
+      'bitPerfectSupported': false,
+      'bitPerfectActive': false,
+      'maxSampleRate': 48000,
+    };
+  }
+
+  /// Toggles Android 14+ `AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT` on connected USB DAC
+  Future<Map<String, dynamic>> setBitPerfectUsbDac(bool enabled) async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>(
+        'setBitPerfectUsbDac',
+        {'enabled': enabled},
+      );
+      if (raw is Map) {
+        return Map<String, dynamic>.from(raw);
+      }
+    } catch (_) {}
+    return getUsbDacStatus();
+  }
 }

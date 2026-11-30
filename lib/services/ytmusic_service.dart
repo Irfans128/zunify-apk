@@ -13,6 +13,7 @@ class ResolvedAudioStream {
   final String mimeType;
   final int contentLength;
   final bool isLossless;
+  final bool isDashManifest;
   final String? formatLabel;
   final String fileExtension;
 
@@ -24,6 +25,7 @@ class ResolvedAudioStream {
     required this.mimeType,
     this.contentLength = 0,
     this.isLossless = false,
+    this.isDashManifest = false,
     this.formatLabel,
     this.fileExtension = 'm4a',
   });
@@ -593,19 +595,25 @@ class YTMusicService {
     bool highQuality = true,
     String? qualityTier,
     ZunifySong? song,
+    bool preferHiRes = true,
   }) async {
     final effectiveTier =
         qualityTier ?? (highQuality ? 'high' : 'low');
-    final cacheKey = '${videoId}_$effectiveTier';
+    final cacheKey = effectiveTier == 'lossless'
+        ? '${videoId}_lossless_${preferHiRes ? 'hr' : 'cd'}'
+        : '${videoId}_$effectiveTier';
     final cached = _streamCache[cacheKey];
     if (cached != null && cached.isValid) {
       return cached.stream;
     }
 
-    // When Lossless mode is active and track metadata is available, try direct FLAC Lossless first;
+    // When Lossless mode is active and track metadata is available, try Hi-Res 24-bit / CD FLAC first;
     // falls back seamlessly to YouTube Music High Quality if unavailable or non-studio upload.
     if (effectiveTier == 'lossless' && song != null) {
-      final flacStream = await _losslessService.resolveLosslessStream(song);
+      final flacStream = await _losslessService.resolveLosslessStream(
+        song,
+        preferHiRes: preferHiRes,
+      );
       if (flacStream != null) {
         _streamCache[cacheKey] = _CachedStreamEntry(
           flacStream,
@@ -846,6 +854,7 @@ class YTMusicService {
     bool highQuality = true,
     String? qualityTier,
     ZunifySong? song,
+    bool preferHiRes = true,
   }) async {
     try {
       await resolveAudioStream(
@@ -853,6 +862,7 @@ class YTMusicService {
         highQuality: highQuality,
         qualityTier: qualityTier,
         song: song,
+        preferHiRes: preferHiRes,
       );
     } catch (_) {}
   }

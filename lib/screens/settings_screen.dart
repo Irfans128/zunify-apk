@@ -450,12 +450,12 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   _menuDivider(theme),
                   _menuTile(
-                    icon: Icons.swap_horiz_rounded,
+                    icon: Icons.tune_rounded,
                     iconBg: const Color(0xFF10B981),
-                    title: 'Pemutaran & Transisi',
+                    title: 'Pemutaran & Audio Pro',
                     valueText: player.crossfadeSeconds == 0
-                        ? 'Normal'
-                        : 'Crossfade ${player.crossfadeSeconds}s',
+                        ? (player.skipSilenceEnabled ? 'Skip Silence' : 'Normal')
+                        : 'Automix ${player.crossfadeSeconds}s',
                     theme: theme,
                     onTap: () => _openPlaybackMenuSheet(context),
                   ),
@@ -1398,62 +1398,291 @@ class SettingsScreen extends StatelessWidget {
   }
 
   void _openPlaybackMenuSheet(BuildContext context) {
+    context.read<PlayerProvider>().refreshUsbDacStatus();
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => Consumer2<PlayerProvider, ThemeProvider>(
         builder: (context, player, theme, _) {
           final accent = theme.accentColor;
+          final dac = player.usbDacStatus;
+          final bool api34Ok = dac['supportedApi'] == true;
+          final bool usbConnected = dac['usbConnected'] == true;
+          final bool bpSupported = dac['bitPerfectSupported'] == true;
+          final bool bpActive = dac['bitPerfectActive'] == true;
+          final String dacName = (dac['dacName'] ?? '').toString();
+          final int maxRate = (dac['maxSampleRate'] as num?)?.toInt() ?? 48000;
+          final String maxRateKhz = maxRate >= 1000
+              ? (maxRate % 1000 == 0
+                  ? '${maxRate ~/ 1000} kHz'
+                  : '${(maxRate / 1000.0).toStringAsFixed(1)} kHz')
+              : '$maxRate Hz';
+
+          String dacSubtitle;
+          if (!api34Ok) {
+            dacSubtitle = 'Memerlukan Android 14+ (API 34) & USB Audio DAC';
+          } else if (!usbConnected) {
+            dacSubtitle =
+                'Colokkan USB DAC eksternal untuk bypass mixer Android (48kHz)';
+          } else if (bpActive) {
+            dacSubtitle = 'Aktif di $dacName • hingga $maxRateKhz Bit-Perfect';
+          } else if (bpSupported) {
+            dacSubtitle =
+                '$dacName terdeteksi • siap Bit-Perfect hingga $maxRateKhz';
+          } else {
+            dacSubtitle =
+                '$dacName terdeteksi (DAC tidak melaporkan mode Bit-Perfect)';
+          }
+
           return ZunifySheetContainer(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(context).size.height * 0.85,
+            ),
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
             child: SafeArea(
               top: false,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _sheetHandle(theme),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Pemutaran & Transisi',
-                    style: TextStyle(
-                      color: theme.textPrimary,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _sheetHandle(theme),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Pemutaran & Audio Pro',
+                            style: TextStyle(
+                              color: theme.textPrimary,
+                              fontSize: 17.5,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: accent.withOpacity(0.16),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            'Dual-Deck DSP',
+                            style: TextStyle(
+                              color: theme.accentText,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 14),
-                  _sheetSubLabel('Crossfade Pergantian Lagu', theme),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [0, 3, 4, 6, 8].map((sec) {
-                      final selected = player.crossfadeSeconds == sec;
-                      return _optionSegmentButton(
-                        label: sec == 0 ? 'Off' : '${sec}s',
-                        selected: selected,
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => player.setCrossfadeSeconds(sec),
-                      );
-                    }).expand((w) => [w, const SizedBox(width: 6)]).toList()
-                      ..removeLast(),
-                  ),
-                  const SizedBox(height: 10),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      'Putar Otomatis Saat Antrean Habis',
-                      style: TextStyle(
-                        color: theme.textPrimary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
+                    const SizedBox(height: 14),
+                    _sheetSubLabel(
+                      'Automix Crossfade (True Dual-Deck Overlap)',
+                      theme,
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [0, 3, 4, 6, 8].map((sec) {
+                        final selected = player.crossfadeSeconds == sec;
+                        return _optionSegmentButton(
+                          label: sec == 0 ? 'Off' : '${sec}s',
+                          selected: selected,
+                          theme: theme,
+                          accent: accent,
+                          onTap: () => player.setCrossfadeSeconds(sec),
+                        );
+                      }).expand((w) => [w, const SizedBox(width: 6)]).toList()
+                        ..removeLast(),
+                    ),
+                    const SizedBox(height: 12),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        'Skip Silence (Lewati Hening)',
+                        style: TextStyle(
+                          color: theme.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      subtitle: Text(
+                        'Otomatis memangkas jeda hening di awal/akhir lagu',
+                        style: TextStyle(
+                          color: theme.textMuted,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      value: player.skipSilenceEnabled,
+                      activeColor: theme.accentText,
+                      onChanged: (v) => player.setSkipSilenceEnabled(v),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        'Normalisasi Volume (Auto-Gain)',
+                        style: TextStyle(
+                          color: theme.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      subtitle: Text(
+                        'Menjaga volume lagu FLAC & lama tetap seimbang (DSP)',
+                        style: TextStyle(
+                          color: theme.textMuted,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      value: player.loudnessNormEnabled,
+                      activeColor: theme.accentText,
+                      onChanged: (v) => player.setLoudnessNormEnabled(v),
+                    ),
+                    if (player.loudnessNormEnabled) ...[
+                      Row(
+                        children: [
+                          _optionSegmentButton(
+                            label: 'Lembut (+2.5dB)',
+                            selected: player.loudnessGainMb <= 280,
+                            theme: theme,
+                            accent: accent,
+                            onTap: () => player.setLoudnessGainMb(250),
+                          ),
+                          const SizedBox(width: 6),
+                          _optionSegmentButton(
+                            label: 'Seimbang (+3.5dB)',
+                            selected: player.loudnessGainMb > 280 &&
+                                player.loudnessGainMb < 480,
+                            theme: theme,
+                            accent: accent,
+                            onTap: () => player.setLoudnessGainMb(350),
+                          ),
+                          const SizedBox(width: 6),
+                          _optionSegmentButton(
+                            label: 'Kuat (+5.5dB)',
+                            selected: player.loudnessGainMb >= 480,
+                            theme: theme,
+                            accent: accent,
+                            onTap: () => player.setLoudnessGainMb(550),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        'Prioritas Hi-Res 24-bit (DASH)',
+                        style: TextStyle(
+                          color: theme.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      subtitle: Text(
+                        'Coba FLAC 24-bit/96–192kHz dulu saat mode Lossless aktif',
+                        style: TextStyle(
+                          color: theme.textMuted,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      value: player.hiRes24BitEnabled,
+                      activeColor: theme.accentText,
+                      onChanged: (v) => player.setHiRes24BitEnabled(v),
+                    ),
+                    const SizedBox(height: 6),
+                    LiquidGlassBox(
+                      borderRadius: 16,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      tintColor: bpActive ? const Color(0xFF10B981) : accent,
+                      tintOpacity: 0.09,
+                      rimIntensity: 0.30,
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.usb_rounded,
+                            color: bpActive
+                                ? const Color(0xFF10B981)
+                                : theme.accentText,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Text(
+                                      'USB DAC Bit-Perfect',
+                                      style: TextStyle(
+                                        color: theme.textPrimary,
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    GestureDetector(
+                                      onTap: () =>
+                                          player.refreshUsbDacStatus(),
+                                      child: Icon(
+                                        Icons.refresh_rounded,
+                                        size: 15,
+                                        color: theme.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  dacSubtitle,
+                                  style: TextStyle(
+                                    color: theme.textSecondary,
+                                    fontSize: 11.2,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch.adaptive(
+                            value: player.bitPerfectDacEnabled,
+                            activeColor: accent,
+                            onChanged: api34Ok
+                                ? (v) => player.setBitPerfectDacEnabled(v)
+                                : null,
+                          ),
+                        ],
                       ),
                     ),
-                    value: player.autoplayEnabled,
-                    activeColor: theme.accentText,
-                    onChanged: (v) => player.setAutoplayEnabled(v),
-                  ),
-                ],
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        'Putar Otomatis Saat Antrean Habis',
+                        style: TextStyle(
+                          color: theme.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      value: player.autoplayEnabled,
+                      activeColor: theme.accentText,
+                      onChanged: (v) => player.setAutoplayEnabled(v),
+                    ),
+                  ],
+                ),
               ),
             ),
           );

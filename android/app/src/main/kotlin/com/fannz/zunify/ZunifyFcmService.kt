@@ -17,15 +17,9 @@ import androidx.core.app.NotificationManagerCompat
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.KeyFactory
-import java.security.Signature
-import java.security.spec.PKCS8EncodedKeySpec
-import java.text.SimpleDateFormat
-import java.util.Locale
 
 object ZunifyFcmHelper {
     const val CHANNEL_ID = "zunify_fcm_sound_v1"
@@ -226,122 +220,12 @@ class ZunifyFcmService : FirebaseMessagingService() {
 }
 
 /**
- * Native FCM HTTP v1 Dispatcher for Zunify Notif Admin APK.
- * Uses Service Account credentials to send real-time sound notifications directly to all Zunify users.
+ * Security-Hardened FCM Broadcaster Stub for Public Client APK.
+ * Broadcasts are sent server-side via GitHub Actions Secrets (`FCM_SERVICE_ACCOUNT_JSON`);
+ * private service-account credentials are NEVER embedded inside public APK source code.
  */
 object ZunifyFcmSender {
-    private const val PROJECT_ID = "zunify-376c4"
-    private const val CLIENT_EMAIL = "firebase-adminsdk-fbsvc@zunify-376c4.iam.gserviceaccount.com"
-    private const val PKCS8_B64 = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDZGuGt4ZzBPAiAvtPjBGXy4RZkK+qKgewszByz9uXgoHSP67El42drICUQV5bL+4hXGImwTf3WgqZNMEzRZ6kgoqeLNoCIZwUAKsLYPCspYNRM5Jtp7kMO0cer/cCFO3USYW3yp1w6vn8820qyhG1qpYNofZMWcCKDy5VeZEbZP+uJbnKcLPDsI7BRJY7rvcNAi+s2gIWXNn7fXebKX/EIE18d/iy1ZCL3nzhS65hj4jjA5Uv1avOBrCUF6BsaO8wAWHRTTFMkz167KH5lbpmK7nRpNVbp4rl1A1lQY16/y/2x3F68oWbAGjvhAV6QPgE/TRsMJ2tJwLsJ3NsIuaXdAgMBAAECggEADlh+4hj+3Svk2fECGkWfoPFro9ndCSL1oq4oFWIypWmk2h+2WG0S19rLaC2JetgXlb2612oH5GVErOQMp2ekntHwpTvIOXspMu4gat5q8bSCwsP2WwUR7EhDW+OMFaGspjbG55pUd1NAIBrTcEFc44elS8HEdt6ZAUFyEMcqgU9fQdVRrf9vuquaxijW5I+KMmQnit7uQXAmyDua7FBVxCNN769kQGdXra5MI+vfGYUM0c5agiWTE2VAHzFwOLXCPQhtIfCf0cbfGxCaG0S/dP+jCN7ym1bDWlaYaF5hIsfNae2JNqqJWZljD6gx/aM5NO5hSaxA5EeUg6J/OjKjwQKBgQD5bMgP+Ua1grLxpKUFlm0OQhJFQpye53Js8t5PHlsicogL+rX9L6Wp2JtxszClNe0zVyu92Qh6GL5r2wntJLPYBQTRB1pX/Ybej5Q+sQRfuanUPCT/7God06nBlc0mtzgKdMys5oO8mTmVw74N/hPZSqNRYsIilfQO1WXPRIDovQKBgQDe0/4NjN82pZIebOqlVJSOdGtnwvlDkJ4TQsEzmBThtatca2nEW6XvcIlbq8J0049/6LHhjXA0meL2l4TNRE3Bvu4vjmfQCNPQPvx9MU4h8yLAIKaNxfgjcTui2D7vOSUgY6Me3PVgXhtmeUpt7oUk5vF7Y7m6DfPRwpuWaRpToQKBgB8SMgnrX6eU1H3NqND9YDB6gpQmLCSPaG2yA4ePnIK6CcCURr93hAeYeCS90b2C7j2LCmPn+WpcUrxU2PO1ssGiPmtboyF676Yh9LGqk4TpOAK8S0+mP8HfcDIxWxELmeuTiTuwq5B+9fF2JOLRV9+lsJqe1thAHdsLMleTjQtxAoGBAIkxAHQbTbr5idNNv9J3Ftf2ecJy2sFsosa9DPLVKdYl4hGO2Jnay3l2Ujusrpb7QpjADfUO/gyEyqaEd3FiInWtNjz1cpk1NiQ7A32ZA8AHUFf2QlV7k+FOcCc8+NKU3nToo5/27uScTEZ1WwwAFN25iugraEhTGtEE/oJGx7zBAoGAJ0iMknCI53kIDWiaHlq7dNPy9zSWinifZHK6xrzKQc3nSZydmUR2QehmKTqtIN/On3iNgZDJyxINqMFN9r04+kx454Vs2Wu/PwbKfzT/9WkMD8ntJZUwPYB2AOiEpZFq2x03Qh+WWXF1ZqiskBYjYhHv70+mK617qJdpzk/NEMo="
-
-    private fun base64Url(bytes: ByteArray): String {
-        return android.util.Base64.encodeToString(
-            bytes,
-            android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
-        )
-    }
-
-    private fun getOAuth2AccessToken(): String? {
-        var epochSec = System.currentTimeMillis() / 1000L
-        try {
-            val dateConn = URL("https://www.google.com").openConnection() as HttpURLConnection
-            dateConn.requestMethod = "HEAD"
-            dateConn.connectTimeout = 4000
-            dateConn.readTimeout = 4000
-            val dateHeader = dateConn.getHeaderField("Date")
-            if (!dateHeader.isNullOrBlank()) {
-                val parsed = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US).parse(dateHeader)
-                if (parsed != null) {
-                    epochSec = parsed.time / 1000L
-                }
-            }
-            dateConn.disconnect()
-        } catch (_: Exception) {}
-
-        val headerJson = "{\"alg\":\"RS256\",\"typ\":\"JWT\"}"
-        val claimsJson = "{\"iss\":\"$CLIENT_EMAIL\",\"scope\":\"https://www.googleapis.com/auth/firebase.messaging\",\"aud\":\"https://oauth2.googleapis.com/token\",\"iat\":$epochSec,\"exp\":${epochSec + 3600}}"
-        val headerB64 = base64Url(headerJson.toByteArray(Charsets.UTF_8))
-        val claimsB64 = base64Url(claimsJson.toByteArray(Charsets.UTF_8))
-        val unsignedJwt = "$headerB64.$claimsB64"
-
-        val keyBytes = android.util.Base64.decode(PKCS8_B64, android.util.Base64.DEFAULT)
-        val keySpec = PKCS8EncodedKeySpec(keyBytes)
-        val kf = KeyFactory.getInstance("RSA")
-        val privateKey = kf.generatePrivate(keySpec)
-
-        val signer = Signature.getInstance("SHA256withRSA")
-        signer.initSign(privateKey)
-        signer.update(unsignedJwt.toByteArray(Charsets.UTF_8))
-        val sigBytes = signer.sign()
-        val jwt = "$unsignedJwt.${base64Url(sigBytes)}"
-
-        val conn = URL("https://oauth2.googleapis.com/token").openConnection() as HttpURLConnection
-        return try {
-            conn.requestMethod = "POST"
-            conn.doOutput = true
-            conn.connectTimeout = 7000
-            conn.readTimeout = 7000
-            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-            val postData = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=$jwt"
-            conn.outputStream.use { it.write(postData.toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode != 200) return null
-            val responseText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val json = JSONObject(responseText)
-            json.optString("access_token", null)
-        } finally {
-            try {
-                conn.disconnect()
-            } catch (_: Exception) {}
-        }
-    }
-
     fun sendBroadcast(title: String, body: String, imageUrl: String = ""): Boolean {
-        var conn: HttpURLConnection? = null
-        return try {
-            val token = getOAuth2AccessToken() ?: return false
-            conn = URL("https://fcm.googleapis.com/v1/projects/$PROJECT_ID/messages:send").openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.doOutput = true
-            conn.connectTimeout = 8000
-            conn.readTimeout = 8000
-            conn.setRequestProperty("Authorization", "Bearer $token")
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-
-            val messageObj = JSONObject().apply {
-                put("topic", ZunifyFcmHelper.TOPIC_ALL)
-                val notifObj = JSONObject().apply {
-                    put("title", title)
-                    put("body", body)
-                    if (imageUrl.isNotBlank()) {
-                        put("image", imageUrl.trim())
-                    }
-                }
-                put("notification", notifObj)
-                val androidObj = JSONObject().apply {
-                    put("priority", "high")
-                    val androidNotif = JSONObject().apply {
-                        put("channel_id", ZunifyFcmHelper.CHANNEL_ID)
-                        put("default_sound", true)
-                        put("default_vibrate_timings", true)
-                        put("notification_priority", "priority_max")
-                    }
-                    put("notification", androidNotif)
-                }
-                put("android", androidObj)
-            }
-
-            val rootObj = JSONObject().apply {
-                put("message", messageObj)
-            }
-
-            conn.outputStream.use { it.write(rootObj.toString().toByteArray(Charsets.UTF_8)) }
-            conn.responseCode == 200
-        } catch (_: Exception) {
-            false
-        } finally {
-            try {
-                conn?.disconnect()
-            } catch (_: Exception) {}
-        }
+        return false
     }
 }

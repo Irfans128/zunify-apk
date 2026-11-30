@@ -41,7 +41,11 @@ jobs:
           flutter create --org com.fannz --project-name zunify --platforms=android .
           cp /tmp/zunify_android_backup/app/build.gradle android/app/build.gradle
           cp /tmp/zunify_android_backup/app/proguard-rules.pro android/app/proguard-rules.pro
-          cp /tmp/zunify_android_backup/app/zunify-release.p12 android/app/zunify-release.p12
+          if [ -n "${{ secrets.ZUNIFY_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ZUNIFY_KEYSTORE_BASE64 }}" | base64 -d > android/app/zunify-release.p12
+          elif [ -f /tmp/zunify_android_backup/app/zunify-release.p12 ]; then
+            cp /tmp/zunify_android_backup/app/zunify-release.p12 android/app/zunify-release.p12
+          fi
           cp /tmp/zunify_android_backup/app/google-services.json android/app/google-services.json
           cp /tmp/zunify_android_backup/app/src/main/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           mkdir -p android/app/src/main/kotlin/com/fannz/zunify
@@ -67,6 +71,10 @@ jobs:
           flutter analyze lib/ --no-fatal-infos --no-fatal-warnings
 
       - name: Build Zunify v3.0.0 Split-ABI & Universal Release APK
+        env:
+          ZUNIFY_STORE_PASSWORD: ${{ secrets.ZUNIFY_STORE_PASSWORD }}
+          ZUNIFY_KEY_ALIAS: ${{ secrets.ZUNIFY_KEY_ALIAS }}
+          ZUNIFY_KEY_PASSWORD: ${{ secrets.ZUNIFY_KEY_PASSWORD }}
         run: |
           flutter build apk --release --split-per-abi
           flutter build apk --release

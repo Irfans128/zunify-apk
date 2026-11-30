@@ -36,7 +36,25 @@ enum QueueSource {
 
 class PlayerProvider extends ChangeNotifier {
   final ZunifyAudioHandler? _audioHandler;
-  late final AudioPlayer _audioPlayer;
+  late final AudioPlayer _deckA;
+  late final AudioPlayer _deckB;
+  bool _localUseDeckB = false;
+
+  AudioPlayer get _audioPlayer => _audioHandler != null
+      ? _audioHandler!.player
+      : (_localUseDeckB ? _deckB : _deckA);
+
+  AudioPlayer get _standbyPlayer => _audioHandler != null
+      ? _audioHandler!.standbyPlayer
+      : (_localUseDeckB ? _deckA : _deckB);
+
+  void _swapActiveDeck() {
+    if (_audioHandler != null) {
+      _audioHandler!.swapActiveDeck();
+    } else {
+      _localUseDeckB = !_localUseDeckB;
+    }
+  }
   final YTMusicService _ytMusicService;
   final LyricsTranslationService _lyricsService;
   final DownloadService _downloadService;
@@ -75,12 +93,37 @@ class PlayerProvider extends ChangeNotifier {
   String _detectedNetworkType = 'wifi';
   DateTime? _lastNetCheckAt;
 
-  // Feature #1: Crossfade & Gapless Transition (0 = Off, 3 / 5 / 8s = Equal-Power S-Curve Crossfade)
+  // Feature #1: True Dual-Deck Overlapping Automix Crossfade (0 = Off, 3 / 4 / 6 / 8s)
   int _crossfadeSeconds = 4;
   bool _crossfadeTriggeredForCurrent = false;
   bool _isCrossfadingHandoff = false;
   bool _inCrossfadeOut = false;
   Timer? _fadeInTimer;
+
+  // Dual-Deck Pre-Cue & Simultaneous DJ Overlap State
+  bool _isPreCueingNext = false;
+  bool _preCuedReady = false;
+  String? _preCuedVideoId;
+  ZunifySong? _preCuedSong;
+  int? _preCuedQueueIndex;
+  String? _preCuedFormatBadge;
+  bool _isDualDeckOverlapping = false;
+  Timer? _dualDeckOverlapTimer;
+
+  // Pro Audiophile Controls (Skip Silence, Loudness Norm, Hi-Res 24-bit, USB DAC Bit-Perfect)
+  bool _skipSilenceEnabled = false;
+  bool _loudnessNormEnabled = false;
+  int _loudnessGainMb = 350; // 250 = Lembut, 350 = Seimbang, 550 = Kuat
+  bool _hiRes24BitEnabled = true;
+  bool _bitPerfectDacEnabled = false;
+  Map<String, dynamic> _usbDacStatus = const {
+    'supportedApi': false,
+    'usbConnected': false,
+    'dacName': '',
+    'bitPerfectSupported': false,
+    'bitPerfectActive': false,
+    'maxSampleRate': 48000,
+  };
 
   // Zunify 2.0 Studio Speed & Pitch + Audio Output Format Badge
   double _playbackSpeed = 1.0;
@@ -154,13 +197,20 @@ class PlayerProvider extends ChangeNotifier {
         _rapotService = rapotService,
         _libraryProvider = libraryProvider,
         _themeProvider = themeProvider {
-    _audioPlayer = _audioHandler?.player ?? AudioPlayer();
+    _deckA = _audioHandler?.deckA ?? AudioPlayer();
+    _deckB = _audioHandler?.deckB ?? AudioPlayer();
     _audioHandler?.onPlayCallback = () async {
       if (_needsInitialLoadForResume && _currentSong != null) {
         await togglePlayPause();
       } else {
         await _audioPlayer.play();
       }
+    };
+    _audioHandler?.onPauseCallback = () async {
+      _cancelDualDeckOverlap(clearPreCue: false);
+      await _audioPlayer.pause();
+      unawaited(_persistResumeState(force: true));
+      notifyListeners();
     };
     _audioHandler?.onSkipToNextCallback = playNext;
     _audioHandler?.onSkipToPreviousCallback = playPrevious;
@@ -199,6 +249,13 @@ class PlayerProvider extends ChangeNotifier {
   bool get autoQualityEnabled => _autoQualityEnabled;
   String get detectedNetworkType => _detectedNetworkType;
   int get crossfadeSeconds => _crossfadeSeconds;
+  bool get isDualDeckAutomixActive => _isDualDeckOverlapping;
+  bool get skipSilenceEnabled => _skipSilenceEnabled;
+  bool get loudnessNormEnabled => _loudnessNormEnabled;
+  int get loudnessGainMb => _loudnessGainMb;
+  bool get hiRes24BitEnabled => _hiRes24BitEnabled;
+  bool get bitPerfectDacEnabled => _bitPerfectDacEnabled;
+  Map<String, dynamic> get usbDacStatus => _usbDacStatus;
   double get playbackSpeed => _playbackSpeed;
   double get playbackPitch => _playbackPitch;
   String get activeAudioFormatBadge => _activeAudioFormatBadge;
@@ -290,7 +347,14 @@ class PlayerProvider extends ChangeNotifier {
     _autoQualityEnabled = prefs.getBool('auto_quality_enabled') ?? false;
     _crossfadeSeconds = prefs.getInt('crossfade_seconds') ?? 4;
     _offlineModeEnabled = prefs.getBool('offline_mode_enabled') ?? false;
+    _skipSilenceEnabled = prefs.getBool('skip_silence_enabled_v3') ?? false;
+    _loudnessNormEnabled = prefs.getBool('loudness_norm_enabled_v3') ?? false;
+    _loudnessGainMb = prefs.getInt('loudness_gain_mb_v3') ?? 350;
+    _hiRes24BitEnabled = prefs.getBool('hires_24bit_enabled_v3') ?? true;
+    _bitPerfectDacEnabled =
+        prefs.getBool('bit_perfect_dac_enabled_v3') ?? false;
     unawaited(_refreshNetworkType());
+    unawaited(_applyProAudioPrefsOnStartup());
 
     // v1.6: Equalizer defaults to OFF + flat (new key so old installs reset too)
     _eqEnabled = prefs.getBool('eq_enabled_v2') ?? false;
@@ -382,9 +446,30 @@ class PlayerProvider extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _applyProAudioPrefsOnStartup() async {
+    try {
+      await _deckA.setSkipSilenceEnabled(_skipSilenceEnabled);
+      await _deckB.setSkipSilenceEnabled(_skipSilenceEnabled);
+    } catch (_) {}
+    await _equalizerService.setLoudnessEnhancer(
+      enabled: _loudnessNormEnabled,
+      gainMb: _loudnessGainMb,
+    );
+    _usbDacStatus = _bitPerfectDacEnabled
+        ? await _equalizerService.setBitPerfectUsbDac(true)
+        : await _equalizerService.getUsbDacStatus();
+    notifyListeners();
+  }
+
   void _initAudioListeners() {
-    // Bind hardware equalizer when the Android audio session becomes active
-    _audioPlayer.androidAudioSessionIdStream.listen((sessionId) async {
+    _bindDeckListeners(_deckA);
+    _bindDeckListeners(_deckB);
+  }
+
+  void _bindDeckListeners(AudioPlayer deck) {
+    // Bind hardware equalizer & loudness normalizer when the active deck's audio session is ready
+    deck.androidAudioSessionIdStream.listen((sessionId) async {
+      if (!identical(deck, _audioPlayer)) return;
       if (sessionId != null && sessionId > 0) {
         await _equalizerService.bindAudioSession(sessionId, enabled: _eqEnabled);
         if (_eqEnabled) {
@@ -392,20 +477,26 @@ class PlayerProvider extends ChangeNotifier {
         } else {
           await _equalizerService.setEnabled(false);
         }
+        await _equalizerService.setLoudnessEnhancer(
+          enabled: _loudnessNormEnabled,
+          gainMb: _loudnessGainMb,
+        );
       }
     });
 
-    // Coarse position updates (precise lyric sync runs on its own ticker) + Smooth Crossfade + Doze-safe Sleep Timer check
-    _audioPlayer.positionStream.listen((pos) {
+    // Coarse position updates (precise lyric sync runs on its own ticker) + Dual-Deck Automix + Doze-safe Sleep Timer check
+    deck.positionStream.listen((pos) {
+      if (!identical(deck, _audioPlayer)) return;
       _updateActiveLyricLine(pos);
       _handleCrossfadeTick(pos);
       _checkSleepTimerDeadline(fromStream: true);
-      if (_audioPlayer.playing) {
+      if (deck.playing) {
         unawaited(_persistResumeState());
       }
     });
 
-    _audioPlayer.playerStateStream.listen((state) {
+    deck.playerStateStream.listen((state) {
+      if (!identical(deck, _audioPlayer)) return;
       if (state.playing) {
         _startLyricsTicker();
       } else {
@@ -416,12 +507,14 @@ class PlayerProvider extends ChangeNotifier {
         _flushListenLog();
         if (_stopAfterCurrentSong) {
           cancelSleepTimer();
-          unawaited(_audioHandler?.pause() ?? _audioPlayer.pause());
-        } else if (_isLoadingTrack || _isCrossfadingHandoff) {
+          unawaited(_audioHandler?.pause() ?? deck.pause());
+        } else if (_isLoadingTrack ||
+            _isCrossfadingHandoff ||
+            _isDualDeckOverlapping) {
           // Crossfade or manual skip load is already in flight — prevent double-skip
         } else if (_repeatMode == 2 && _currentSong != null) {
-          _audioPlayer.seek(Duration.zero);
-          _audioPlayer.play();
+          deck.seek(Duration.zero);
+          deck.play();
         } else {
           playNext(fromCompletion: true);
         }
@@ -468,11 +561,238 @@ class PlayerProvider extends ChangeNotifier {
     _lyricsTicker = null;
   }
 
+  ({int index, ZunifySong song})? _peekNextQueueTarget() {
+    if (_queue.isEmpty) return null;
+    if (_currentIndex + 1 < _queue.length) {
+      return (index: _currentIndex + 1, song: _queue[_currentIndex + 1]);
+    }
+    if (_repeatMode == 1 && _queue.length > 1) {
+      return (index: 0, song: _queue[0]);
+    }
+    return null;
+  }
+
+  void _cancelDualDeckOverlap({bool clearPreCue = true}) {
+    _dualDeckOverlapTimer?.cancel();
+    _dualDeckOverlapTimer = null;
+    if (_isDualDeckOverlapping) {
+      _isDualDeckOverlapping = false;
+      try {
+        unawaited(_standbyPlayer.stop());
+      } catch (_) {}
+      if (!_isSleepFadingOut) {
+        _audioPlayer.setVolume(1.0);
+      }
+    }
+    if (clearPreCue) {
+      _isPreCueingNext = false;
+      _preCuedReady = false;
+      _preCuedVideoId = null;
+      _preCuedSong = null;
+      _preCuedQueueIndex = null;
+      _preCuedFormatBadge = null;
+      try {
+        if (!_standbyPlayer.playing) {
+          unawaited(_standbyPlayer.stop());
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _preCueStandbyDeck(int nextIndex, ZunifySong nextSong) async {
+    if (_isPreCueingNext || _isDualDeckOverlapping) return;
+    _isPreCueingNext = true;
+    _preCuedReady = false;
+    _preCuedVideoId = nextSong.videoId;
+    final standby = _standbyPlayer;
+
+    try {
+      final offlineCopy = _libraryProvider.getDownloadedSong(nextSong.videoId);
+      String formatBadge = '160 kbps';
+
+      await standby.stop();
+      await standby.setVolume(0.0);
+
+      if (offlineCopy != null && offlineCopy.localFilePath != null) {
+        final isFlac =
+            offlineCopy.localFilePath!.toLowerCase().endsWith('.flac');
+        formatBadge = isFlac ? 'Offline • FLAC Lossless' : 'Offline • Tinggi';
+        await standby.setFilePath(offlineCopy.localFilePath!);
+      } else {
+        if (_offlineModeEnabled) {
+          _isPreCueingNext = false;
+          return;
+        }
+        final resolved = await _ytMusicService.resolveAudioStream(
+          nextSong.videoId,
+          highQuality: _audioQualityTier == 'high' ||
+              _audioQualityTier == 'lossless',
+          qualityTier: _audioQualityTier,
+          song: nextSong,
+          preferHiRes: _hiRes24BitEnabled,
+        );
+        if (resolved == null || _preCuedVideoId != nextSong.videoId) {
+          _isPreCueingNext = false;
+          return;
+        }
+        final br = resolved.bitrateKbps > 0 ? resolved.bitrateKbps : 160;
+        formatBadge = resolved.formatLabel ?? '$br kbps';
+        await standby.setAudioSource(
+          AudioSource.uri(resolved.url, headers: resolved.headers),
+        );
+      }
+
+      if (_preCuedVideoId != nextSong.videoId) {
+        _isPreCueingNext = false;
+        return;
+      }
+
+      try {
+        await standby.setSkipSilenceEnabled(_skipSilenceEnabled);
+        if (hasCustomSpeedOrPitch) {
+          await standby.setSpeed(_playbackSpeed);
+          await standby.setPitch(_playbackPitch);
+        } else {
+          await standby.setSpeed(1.0);
+          await standby.setPitch(1.0);
+        }
+      } catch (_) {}
+
+      _preCuedSong = nextSong;
+      _preCuedQueueIndex = nextIndex;
+      _preCuedFormatBadge = formatBadge;
+      _preCuedReady = true;
+    } catch (_) {
+      _preCuedReady = false;
+      _preCuedVideoId = null;
+    } finally {
+      _isPreCueingNext = false;
+    }
+  }
+
+  /// True Dual-Deck Overlapping DJ Automix:
+  /// Plays incoming pre-cued deck simultaneously on top of outgoing outro with
+  /// Equal-Power Cosine/Sine gain curves, then swaps the active deck at midpoint
+  /// with ZERO reload or buffer glitch!
+  void _startTrueDualDeckOverlap({
+    required int durationMs,
+    required int nextIndex,
+    required ZunifySong nextSong,
+    required String nextBadge,
+  }) {
+    if (_isDualDeckOverlapping) return;
+    _isDualDeckOverlapping = true;
+    _crossfadeTriggeredForCurrent = true;
+    _inCrossfadeOut = true;
+    _fadeInTimer?.cancel();
+
+    final outgoingDeck = _audioPlayer;
+    final incomingDeck = _standbyPlayer;
+    final startedAt = DateTime.now();
+    final safeDurMs = durationMs.clamp(1200, 12000);
+    bool promoted = false;
+
+    _preCuedReady = false;
+    _preCuedVideoId = null;
+    _preCuedSong = null;
+    _preCuedQueueIndex = null;
+    _preCuedFormatBadge = null;
+
+    incomingDeck.setVolume(0.0);
+    unawaited(incomingDeck.play());
+
+    _dualDeckOverlapTimer?.cancel();
+    _dualDeckOverlapTimer =
+        Timer.periodic(const Duration(milliseconds: 50), (timer) {
+      if (!_isDualDeckOverlapping) {
+        timer.cancel();
+        return;
+      }
+      final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
+      final t = (elapsed / safeDurMs).clamp(0.0, 1.0);
+
+      // Equal-Power DJ Crossfade curve: cos² + sin² == 1.0 (constant perceived loudness!)
+      final outVol = cos(t * pi * 0.5).clamp(0.0, 1.0);
+      final inVol = sin(t * pi * 0.5).clamp(0.0, 1.0);
+      outgoingDeck.setVolume(outVol);
+      incomingDeck.setVolume(inVol);
+
+      // Promote incoming deck to active primary right around the 45% overlap midpoint
+      if (!promoted && t >= 0.45) {
+        promoted = true;
+        _flushListenLog();
+        _swapActiveDeck();
+        _currentIndex = nextIndex;
+        _currentSong = nextSong;
+        _activeAudioFormatBadge = nextBadge;
+        _activeLyricIndex = -1;
+        _lyricsOffsetMs = 0;
+        _trackPlayStartedAt = DateTime.now();
+
+        final offlineCopy = _libraryProvider.getDownloadedSong(nextSong.videoId);
+        _audioHandler?.updateNowPlayingMediaItem(
+          MediaItem(
+            id: nextSong.videoId,
+            album: nextSong.album.isNotEmpty ? nextSong.album : 'Zunify Music',
+            title: nextSong.title,
+            artist: nextSong.artist,
+            duration: nextSong.duration,
+            artUri: offlineCopy?.localArtPath != null
+                ? Uri.file(offlineCopy!.localArtPath!)
+                : Uri.parse(nextSong.highResArtUrl),
+          ),
+        );
+        if (nextSong.highResArtUrl.isNotEmpty) {
+          unawaited(
+            _themeProvider.updateDynamicColorFromImage(
+              CachedNetworkImageProvider(nextSong.highResArtUrl),
+            ),
+          );
+        }
+        unawaited(_loadLyricsForSong(nextSong));
+        _rememberInHistory(nextSong);
+        unawaited(_libraryProvider.addToRecentlyPlayed(nextSong));
+        unawaited(_persistResumeState(force: true));
+
+        // Re-bind hardware EQ & Loudness Enhancer to the newly promoted deck's audio session
+        final nextSessionId = incomingDeck.androidAudioSessionId;
+        if (nextSessionId != null && nextSessionId > 0) {
+          unawaited(
+            _equalizerService
+                .bindAudioSession(nextSessionId, enabled: _eqEnabled)
+                .then((_) async {
+              if (_eqEnabled) await _applyCurrentEqLevels();
+              await _equalizerService.setLoudnessEnhancer(
+                enabled: _loudnessNormEnabled,
+                gainMb: _loudnessGainMb,
+              );
+            }),
+          );
+        }
+        notifyListeners();
+      }
+
+      if (t >= 1.0) {
+        timer.cancel();
+        _dualDeckOverlapTimer = null;
+        _isDualDeckOverlapping = false;
+        _crossfadeTriggeredForCurrent = false;
+        _inCrossfadeOut = false;
+        incomingDeck.setVolume(1.0);
+        unawaited(outgoingDeck.stop());
+        _prefetchNext();
+        _maybeFillAutoplay();
+        notifyListeners();
+      }
+    });
+  }
+
   void _handleCrossfadeTick(Duration pos) {
     if (_crossfadeSeconds <= 0 ||
         !_audioPlayer.playing ||
         _isLoadingTrack ||
         _isCrossfadingHandoff ||
+        _isDualDeckOverlapping ||
         _isSleepFadingOut ||
         _repeatMode == 2 ||
         _stopAfterCurrentSong) {
@@ -483,6 +803,16 @@ class PlayerProvider extends ChangeNotifier {
 
     final remainingMs = total.inMilliseconds - pos.inMilliseconds;
     final fadeWindowMs = _crossfadeSeconds * 1000;
+
+    // 1. Pre-cue next track onto Standby Deck ~14s before the crossfade window opens
+    if (remainingMs <= fadeWindowMs + 14000 && remainingMs > fadeWindowMs) {
+      final nextTarget = _peekNextQueueTarget();
+      if (nextTarget != null &&
+          !_isPreCueingNext &&
+          _preCuedVideoId != nextTarget.song.videoId) {
+        unawaited(_preCueStandbyDeck(nextTarget.index, nextTarget.song));
+      }
+    }
 
     if (remainingMs > fadeWindowMs) {
       // User scrubbed backward out of the crossfade window — restore full volume cleanly!
@@ -495,8 +825,24 @@ class PlayerProvider extends ChangeNotifier {
     }
 
     if (remainingMs > 0 && remainingMs <= fadeWindowMs) {
+      // 2. If Standby Deck is pre-cued & ready -> launch TRUE Dual-Deck Overlapping Automix!
+      final nextTarget = _peekNextQueueTarget();
+      if (_preCuedReady &&
+          _preCuedSong != null &&
+          _preCuedQueueIndex != null &&
+          nextTarget != null &&
+          _preCuedSong!.videoId == nextTarget.song.videoId) {
+        _startTrueDualDeckOverlap(
+          durationMs: remainingMs,
+          nextIndex: nextTarget.index,
+          nextSong: nextTarget.song,
+          nextBadge: _preCuedFormatBadge ?? '160 kbps',
+        );
+        return;
+      }
+
+      // 3. Fallback single-deck Equal-Power Cosine S-Curve fade-out if next song wasn't pre-cued yet
       _inCrossfadeOut = true;
-      // Studio-grade Equal-Power Cosine S-Curve fade-out (silky to human hearing)
       final t = (remainingMs / fadeWindowMs).clamp(0.0, 1.0);
       final smoothVol = (0.08 + 0.92 * sin(t * pi * 0.5)).clamp(0.08, 1.0);
       _audioPlayer.setVolume(smoothVol);
@@ -1033,6 +1379,7 @@ class PlayerProvider extends ChangeNotifier {
     Duration? initialPosition,
   }) async {
     _flushListenLog();
+    _cancelDualDeckOverlap(clearPreCue: true);
     _needsInitialLoadForResume = false;
     _savedResumePos = Duration.zero;
     final token = ++_playToken;
@@ -1087,6 +1434,7 @@ class PlayerProvider extends ChangeNotifier {
               _audioQualityTier == 'lossless',
           qualityTier: _audioQualityTier,
           song: song,
+          preferHiRes: _hiRes24BitEnabled,
         );
         if (token != _playToken) return; // user already skipped elsewhere
         if (resolvedStream == null) {
@@ -1110,22 +1458,32 @@ class PlayerProvider extends ChangeNotifier {
             ),
           );
         } catch (_) {
-          // If a Lossless FLAC CDN URL fails to open in ExoPlayer, fall back seamlessly to YT Music High Quality!
+          // If Hi-Res 24-bit DASH fails to open, try 16-bit BTS FLAC first, then YT Music High!
           if (resolvedStream.isLossless) {
-            final fallbackYt = await _ytMusicService.resolveAudioStream(
+            ResolvedAudioStream? fallback;
+            if (resolvedStream.isDashManifest) {
+              fallback = await _ytMusicService.resolveAudioStream(
+                song.videoId,
+                highQuality: true,
+                qualityTier: 'lossless',
+                song: song,
+                preferHiRes: false,
+              );
+            }
+            fallback ??= await _ytMusicService.resolveAudioStream(
               song.videoId,
               highQuality: true,
               qualityTier: 'high',
             );
             if (token != _playToken) return;
-            if (fallbackYt != null) {
-              resolvedStream = fallbackYt;
-              final fbr = fallbackYt.bitrateKbps > 0 ? fallbackYt.bitrateKbps : 160;
-              _activeAudioFormatBadge = '$fbr kbps';
+            if (fallback != null) {
+              resolvedStream = fallback;
+              final fbr = fallback.bitrateKbps > 0 ? fallback.bitrateKbps : 160;
+              _activeAudioFormatBadge = fallback.formatLabel ?? '$fbr kbps';
               await _audioPlayer.setAudioSource(
                 AudioSource.uri(
-                  fallbackYt.url,
-                  headers: fallbackYt.headers,
+                  fallback.url,
+                  headers: fallback.headers,
                 ),
               );
             } else {
@@ -1165,6 +1523,11 @@ class PlayerProvider extends ChangeNotifier {
         unawaited(_audioPlayer.setSpeed(_playbackSpeed));
         unawaited(_audioPlayer.setPitch(_playbackPitch));
       }
+      unawaited(
+        _audioPlayer
+            .setSkipSilenceEnabled(_skipSilenceEnabled)
+            .catchError((_) {}),
+      );
       if (initialPosition != null && initialPosition > Duration.zero) {
         try {
           await _audioPlayer.seek(initialPosition);
@@ -1203,6 +1566,7 @@ class PlayerProvider extends ChangeNotifier {
                 _audioQualityTier == 'lossless',
             qualityTier: _audioQualityTier,
             song: upcoming,
+            preferHiRes: _hiRes24BitEnabled,
           );
         }
       }
@@ -1287,6 +1651,7 @@ class PlayerProvider extends ChangeNotifier {
       return;
     }
     if (_audioPlayer.playing) {
+      _cancelDualDeckOverlap(clearPreCue: false);
       await _audioPlayer.pause();
       unawaited(_persistResumeState(force: true));
     } else {
@@ -1361,6 +1726,7 @@ class PlayerProvider extends ChangeNotifier {
     }
     _crossfadeTriggeredForCurrent = false;
     _isCrossfadingHandoff = false;
+    _cancelDualDeckOverlap(clearPreCue: false);
     if (!_isSleepFadingOut) {
       _fadeInTimer?.cancel();
       _audioPlayer.setVolume(1.0);
@@ -2167,6 +2533,7 @@ class PlayerProvider extends ChangeNotifier {
           highQuality: normalized == 'high' || normalized == 'lossless',
           qualityTier: normalized,
           song: song,
+          preferHiRes: _hiRes24BitEnabled,
         );
         if (resolvedStream != null && _currentSong?.videoId == song.videoId) {
           final br = resolvedStream.bitrateKbps > 0
@@ -2211,6 +2578,7 @@ class PlayerProvider extends ChangeNotifier {
   Future<void> setCrossfadeSeconds(int seconds) async {
     _crossfadeSeconds = seconds.clamp(0, 12);
     if (_crossfadeSeconds == 0) {
+      _cancelDualDeckOverlap(clearPreCue: true);
       _fadeInTimer?.cancel();
       _inCrossfadeOut = false;
       _audioPlayer.setVolume(1.0);
@@ -2218,6 +2586,61 @@ class PlayerProvider extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt('crossfade_seconds', _crossfadeSeconds);
+  }
+
+  Future<void> setSkipSilenceEnabled(bool enabled) async {
+    _skipSilenceEnabled = enabled;
+    try {
+      await _deckA.setSkipSilenceEnabled(enabled);
+      await _deckB.setSkipSilenceEnabled(enabled);
+    } catch (_) {}
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('skip_silence_enabled_v3', enabled);
+  }
+
+  Future<void> setLoudnessNormEnabled(bool enabled) async {
+    _loudnessNormEnabled = enabled;
+    await _equalizerService.setLoudnessEnhancer(
+      enabled: _loudnessNormEnabled,
+      gainMb: _loudnessGainMb,
+    );
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('loudness_norm_enabled_v3', enabled);
+  }
+
+  Future<void> setLoudnessGainMb(int gainMb) async {
+    _loudnessGainMb = gainMb.clamp(0, 750);
+    if (_loudnessNormEnabled) {
+      await _equalizerService.setLoudnessEnhancer(
+        enabled: true,
+        gainMb: _loudnessGainMb,
+      );
+    }
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('loudness_gain_mb_v3', _loudnessGainMb);
+  }
+
+  Future<void> setHiRes24BitEnabled(bool enabled) async {
+    _hiRes24BitEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('hires_24bit_enabled_v3', enabled);
+  }
+
+  Future<void> refreshUsbDacStatus() async {
+    _usbDacStatus = await _equalizerService.getUsbDacStatus();
+    notifyListeners();
+  }
+
+  Future<void> setBitPerfectDacEnabled(bool enabled) async {
+    _bitPerfectDacEnabled = enabled;
+    _usbDacStatus = await _equalizerService.setBitPerfectUsbDac(enabled);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('bit_perfect_dac_enabled_v3', enabled);
   }
 
   /// Prepares a local M4A audio file for the Story Video+Music Exporter (`ShareCardModal`).
@@ -2454,11 +2877,13 @@ class PlayerProvider extends ChangeNotifier {
   @override
   void dispose() {
     _flushListenLog();
+    _cancelDualDeckOverlap(clearPreCue: true);
     _sleepTimer?.cancel();
     _sleepFadeTimer?.cancel();
     _fadeInTimer?.cancel();
     _stopLyricsTicker();
-    _audioPlayer.dispose();
+    _deckA.dispose();
+    _deckB.dispose();
     super.dispose();
   }
 }

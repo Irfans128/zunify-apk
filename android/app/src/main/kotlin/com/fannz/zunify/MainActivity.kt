@@ -12,6 +12,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.AudioMixerAttributes
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -19,6 +23,7 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -58,6 +63,10 @@ class MainActivity : AudioServiceFragmentActivity() {
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var virtualizer: Virtualizer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var loudnessEnabled: Boolean = false
+    private var loudnessGainMb: Int = 350
+    private var bitPerfectPreferred: Boolean = false
     private var currentSessionId: Int = -1
     private val mainHandler = Handler(Looper.getMainLooper())
     private var methodChannel: MethodChannel? = null
@@ -163,6 +172,26 @@ class MainActivity : AudioServiceFragmentActivity() {
                     } catch (e: Exception) {
                         result.error("VIRT_ERR", e.message, null)
                     }
+                }
+                "setLoudnessEnhancer" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    val gainMb = (call.argument<Int>("gainMb") ?: 350).coerceIn(0, 750)
+                    loudnessEnabled = enabled
+                    loudnessGainMb = gainMb
+                    try {
+                        applyLoudnessSettings()
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("LOUDNESS_ERR", e.message, null)
+                    }
+                }
+                "getUsbDacStatus" -> {
+                    result.success(queryUsbDacStatus())
+                }
+                "setBitPerfectUsbDac" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    bitPerfectPreferred = enabled
+                    result.success(applyBitPerfectUsbDac(enabled))
                 }
                 "getNetworkType" -> {
                     result.success(detectNetworkType())
@@ -980,11 +1009,102 @@ class MainActivity : AudioServiceFragmentActivity() {
             equalizer = Equalizer(0, sessionId).apply { this.enabled = enabled }
             bassBoost = BassBoost(0, sessionId).apply { this.enabled = enabled }
             virtualizer = Virtualizer(0, sessionId).apply { this.enabled = enabled }
+            try {
+                loudnessEnhancer = LoudnessEnhancer(sessionId)
+                applyLoudnessSettings()
+            } catch (_: Exception) {
+                loudnessEnhancer = null
+            }
         } else {
             equalizer?.enabled = enabled
             bassBoost?.enabled = enabled
             virtualizer?.enabled = enabled
+            applyLoudnessSettings()
         }
+    }
+
+    private fun applyLoudnessSettings() {
+        val le = loudnessEnhancer ?: return
+        try {
+            le.setTargetGain(if (loudnessEnabled) loudnessGainMb else 0)
+            le.enabled = loudnessEnabled
+        } catch (_: Exception) {}
+    }
+
+    private fun findConnectedUsbAudioDevice(am: AudioManager): AudioDeviceInfo? {
+        return try {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { dev ->
+                dev.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    dev.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun queryUsbDacStatus(): Map<String, Any> {
+        val apiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val usbDev = am?.let { findConnectedUsbAudioDevice(it) }
+        val usbConnected = usbDev != null
+        val dacName = usbDev?.productName?.toString()?.trim().orEmpty()
+            .ifEmpty { if (usbConnected) "USB Audio DAC" else "" }
+        var bitPerfectSupported = false
+        var maxSampleRate = 48000
+
+        if (apiSupported && am != null && usbDev != null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        ) {
+            try {
+                val attrsList = am.getSupportedMixerAttributes(usbDev)
+                val bpList = attrsList.filter {
+                    it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
+                }
+                bitPerfectSupported = bpList.isNotEmpty()
+                maxSampleRate = bpList.maxOfOrNull { it.format.sampleRate }
+                    ?: (usbDev.sampleRates.maxOrNull() ?: 48000)
+            } catch (_: Exception) {}
+        } else if (usbDev != null) {
+            maxSampleRate = usbDev.sampleRates.maxOrNull() ?: 48000
+        }
+
+        return mapOf(
+            "supportedApi" to apiSupported,
+            "usbConnected" to usbConnected,
+            "dacName" to dacName,
+            "bitPerfectSupported" to bitPerfectSupported,
+            "bitPerfectActive" to (bitPerfectPreferred && bitPerfectSupported),
+            "maxSampleRate" to maxSampleRate,
+        )
+    }
+
+    private fun applyBitPerfectUsbDac(enabled: Boolean): Map<String, Any> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                val usbDev = am?.let { findConnectedUsbAudioDevice(it) }
+                if (am != null && usbDev != null) {
+                    val mediaAttrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                    if (enabled) {
+                        val supported = am.getSupportedMixerAttributes(usbDev)
+                        val bestBitPerfect = supported
+                            .filter {
+                                it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
+                            }
+                            .maxByOrNull { it.format.sampleRate }
+                        if (bestBitPerfect != null) {
+                            am.setPreferredMixerAttributes(mediaAttrs, usbDev, bestBitPerfect)
+                        }
+                    } else {
+                        am.clearPreferredMixerAttributes(mediaAttrs, usbDev)
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        return queryUsbDacStatus()
     }
 
     private fun getEqualizerInfo(): Map<String, Any> {
@@ -1014,10 +1134,12 @@ class MainActivity : AudioServiceFragmentActivity() {
             equalizer?.release()
             bassBoost?.release()
             virtualizer?.release()
+            loudnessEnhancer?.release()
         } catch (_: Exception) {}
         equalizer = null
         bassBoost = null
         virtualizer = null
+        loudnessEnhancer = null
     }
 
     override fun onDestroy() {

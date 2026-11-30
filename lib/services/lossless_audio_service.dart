@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 import '../models/song_model.dart';
 import 'ytmusic_service.dart';
 
@@ -124,10 +126,16 @@ class LosslessAudioService {
     return healthy;
   }
 
-  /// Resolves a verified Lossless FLAC stream for [song], or returns `null` quickly
+  /// Resolves a verified Lossless / Hi-Res 24-bit FLAC stream for [song], or returns `null` quickly
   /// if no accurate Lossless match / healthy server is available.
-  Future<ResolvedAudioStream?> resolveLosslessStream(ZunifySong song) async {
-    final cached = _trackCache[song.videoId];
+  /// - When [preferHiRes] is true, tries `HI_RES_LOSSLESS` (24-bit/96–192kHz BTS or MPEG-DASH `.mpd`)
+  ///   first, then gracefully falls back to `LOSSLESS` (16-bit/44.1kHz BTS FLAC).
+  Future<ResolvedAudioStream?> resolveLosslessStream(
+    ZunifySong song, {
+    bool preferHiRes = true,
+  }) async {
+    final cacheKey = '${song.videoId}_${preferHiRes ? 'hires' : 'cd'}';
+    final cached = _trackCache[cacheKey];
     if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
       return cached.stream;
     }
@@ -157,16 +165,19 @@ class LosslessAudioService {
         targetDurationSec: song.durationSeconds,
       );
       if (match == null) {
-        _cacheMiss(song.videoId);
+        _cacheMiss(cacheKey);
         return null;
       }
 
-      final stream = await _fetchFlacStreamForTrackId(match.id);
+      final stream = await _fetchFlacStreamForTrackId(
+        match.id,
+        preferHiRes: preferHiRes,
+      );
       if (stream != null) {
         if (_trackCache.length > 40) {
           _trackCache.remove(_trackCache.keys.first);
         }
-        _trackCache[song.videoId] = _CachedLosslessResult(
+        _trackCache[cacheKey] = _CachedLosslessResult(
           stream: stream,
           expiresAt: DateTime.now().add(const Duration(minutes: 45)),
         );
@@ -382,45 +393,61 @@ class LosslessAudioService {
   }
 
   Future<ResolvedAudioStream?> _fetchFlacStreamForTrackId(
-    String trackId,
-  ) async {
+    String trackId, {
+    required bool preferHiRes,
+  }) async {
     final hosts =
         _orderedHealthyHosts(_streamingInstances, _preferredStreamHost);
     if (hosts.isEmpty) return null;
 
-    // Request LOSSLESS (16-bit/44.1kHz BTS direct FLAC URL, 100% natively playable in ExoPlayer)
-    for (final host in hosts.take(3)) {
-      try {
-        final uri = Uri.parse('$host/track/').replace(
-          queryParameters: {
-            'id': trackId,
-            'quality': 'LOSSLESS',
-          },
-        );
-        final res = await _http
-            .get(uri, headers: const {'User-Agent': _ua})
-            .timeout(const Duration(seconds: 3));
-        if (res.statusCode != 200) {
-          if (res.statusCode >= 500 || res.statusCode == 404) {
-            _markHostFailed(host);
-          }
-          continue;
-        }
+    // 1. Try HI_RES_LOSSLESS (24-bit/96–192kHz BTS or MPEG-DASH .mpd) when enabled
+    // 2. Fall back to LOSSLESS (16-bit/44.1kHz direct BTS FLAC)
+    final tiers = preferHiRes
+        ? const ['HI_RES_LOSSLESS', 'LOSSLESS']
+        : const ['LOSSLESS'];
 
-        final decoded = jsonDecode(utf8.decode(res.bodyBytes));
-        final parsed = _parseTrackStreamResponse(decoded);
-        if (parsed != null) {
-          _preferredStreamHost = host;
-          return parsed;
+    for (final quality in tiers) {
+      for (final host in hosts.take(3)) {
+        try {
+          final uri = Uri.parse('$host/track/').replace(
+            queryParameters: {
+              'id': trackId,
+              'quality': quality,
+            },
+          );
+          final res = await _http
+              .get(uri, headers: const {'User-Agent': _ua})
+              .timeout(const Duration(seconds: 3));
+          if (res.statusCode != 200) {
+            if (res.statusCode >= 500 || res.statusCode == 404) {
+              _markHostFailed(host);
+            }
+            continue;
+          }
+
+          final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+          final parsed = await _parseTrackStreamResponse(
+            decoded,
+            trackId: trackId,
+            allowDashXml: preferHiRes && quality == 'HI_RES_LOSSLESS',
+          );
+          if (parsed != null) {
+            _preferredStreamHost = host;
+            return parsed;
+          }
+        } catch (_) {
+          _markHostFailed(host);
         }
-      } catch (_) {
-        _markHostFailed(host);
       }
     }
     return null;
   }
 
-  ResolvedAudioStream? _parseTrackStreamResponse(dynamic root) {
+  Future<ResolvedAudioStream?> _parseTrackStreamResponse(
+    dynamic root, {
+    required String trackId,
+    required bool allowDashXml,
+  }) async {
     Map<String, dynamic>? info;
     String? directUrl;
 
@@ -446,15 +473,21 @@ class LosslessAudioService {
     String? streamUrl =
         (directUrl != null && directUrl.startsWith('http')) ? directUrl : null;
     String mimeType = 'audio/flac';
+    bool isDashManifest = false;
 
     if (streamUrl == null && info != null) {
       final manifest = info['manifest'];
       if (manifest is String && manifest.isNotEmpty) {
-        final extracted = _extractUrlFromManifest(manifest);
+        final extracted = await _extractSourceFromManifest(
+          manifest,
+          trackId: trackId,
+          allowDashXml: allowDashXml,
+        );
         if (extracted != null) {
-          streamUrl = extracted.$1;
-          if (extracted.$2 != null && extracted.$2!.isNotEmpty) {
-            mimeType = extracted.$2!;
+          streamUrl = extracted.url;
+          isDashManifest = extracted.isDash;
+          if (extracted.mimeType != null && extracted.mimeType!.isNotEmpty) {
+            mimeType = extracted.mimeType!;
           }
         }
       } else if (manifest is Map<String, dynamic>) {
@@ -468,12 +501,19 @@ class LosslessAudioService {
       }
     }
 
-    if (streamUrl == null || !streamUrl.startsWith('http')) return null;
+    if (streamUrl == null ||
+        (!streamUrl.startsWith('http') && !streamUrl.startsWith('file://'))) {
+      return null;
+    }
 
     final bitDepth = (info?['bitDepth'] as num?)?.toInt() ?? 16;
     final sampleRate = (info?['sampleRate'] as num?)?.toInt() ?? 44100;
-    final isFlac = mimeType.toLowerCase().contains('flac') ||
-        streamUrl.toLowerCase().contains('.flac');
+    final audioQuality =
+        info?['audioQuality']?.toString().toUpperCase() ?? 'LOSSLESS';
+    final isFlac = isDashManifest ||
+        mimeType.toLowerCase().contains('flac') ||
+        streamUrl.toLowerCase().contains('.flac') ||
+        audioQuality.contains('LOSSLESS');
     final khz = sampleRate >= 1000
         ? (sampleRate % 1000 == 0
             ? '${sampleRate ~/ 1000}kHz'
@@ -481,7 +521,7 @@ class LosslessAudioService {
         : '44.1kHz';
 
     final String label = isFlac
-        ? (bitDepth >= 24
+        ? (bitDepth >= 24 || sampleRate > 48000 || audioQuality.contains('HI_RES')
             ? 'HI-RES FLAC • $bitDepth-bit $khz'
             : 'FLAC • $bitDepth-bit $khz')
         : 'LOSSLESS • $khz';
@@ -489,15 +529,23 @@ class LosslessAudioService {
     return ResolvedAudioStream(
       url: Uri.parse(streamUrl),
       headers: const {'User-Agent': _ua},
-      bitrateKbps: isFlac ? (bitDepth >= 24 ? 2100 : 950) : 320,
+      bitrateKbps: isFlac
+          ? (bitDepth >= 24 || sampleRate > 48000 ? 2800 : 950)
+          : 320,
       mimeType: mimeType,
       isLossless: true,
+      isDashManifest: isDashManifest,
       formatLabel: label,
       fileExtension: isFlac ? 'flac' : 'm4a',
     );
   }
 
-  (String, String?)? _extractUrlFromManifest(String rawManifest) {
+  Future<({String url, String? mimeType, bool isDash})?>
+      _extractSourceFromManifest(
+    String rawManifest, {
+    required String trackId,
+    required bool allowDashXml,
+  }) async {
     String decodedText = rawManifest.trim();
     if (!decodedText.startsWith('{') && !decodedText.startsWith('<')) {
       try {
@@ -519,14 +567,30 @@ class LosslessAudioService {
               .where((u) => u.startsWith('http'))
               .toList();
           if (candidates.isNotEmpty) {
-            // Prefer explicit FLAC URL if multiple present
             final flacPick = candidates.firstWhere(
               (u) => u.toLowerCase().contains('flac'),
               orElse: () => candidates.first,
             );
-            return (flacPick, mime);
+            return (url: flacPick, mimeType: mime, isDash: false);
           }
         }
+      } catch (_) {}
+    }
+
+    // 2. MPEG-DASH XML Manifest (`application/dash+xml`) -> true 24-bit/96–192kHz Hi-Res FLAC
+    //    Saved to a local `.mpd` temp file so Android ExoPlayer (`just_audio`) streams DASH natively!
+    if (allowDashXml &&
+        (decodedText.startsWith('<?xml') || decodedText.contains('<MPD'))) {
+      try {
+        final tempDir = await getTemporaryDirectory();
+        final safeId = trackId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+        final mpdFile = File('${tempDir.path}/zunify_hires_$safeId.mpd');
+        await mpdFile.writeAsString(decodedText, flush: true);
+        return (
+          url: mpdFile.uri.toString(),
+          mimeType: 'application/dash+xml',
+          isDash: true,
+        );
       } catch (_) {}
     }
 
