@@ -662,6 +662,8 @@ class LyricsTranslationService {
           final sStart = (sm['time'] as num?)?.toInt() ?? timeMs;
           final sDur = (sm['duration'] as num?)?.toInt() ?? 240;
           final sEnd = sStart + (sDur > 40 ? sDur : 200);
+          final hasPartFlag = sm.containsKey('isPartOfWord');
+          final isPartOfWord = sm['isPartOfWord'] == true;
 
           if (sText.startsWith(' ') && accWord.isNotEmpty) {
             final cleanW = _cleanAndSanitizeLyricText(accWord);
@@ -679,7 +681,10 @@ class LyricsTranslationService {
           accWord += sText;
           accEnd = sEnd;
 
-          if (sText.endsWith(' ')) {
+          final shouldFlush = hasPartFlag
+              ? (!isPartOfWord || sText.endsWith(' '))
+              : sText.endsWith(' ');
+          if (shouldFlush) {
             final cleanW = _cleanAndSanitizeLyricText(accWord);
             if (cleanW.isNotEmpty) {
               mergedWords.add(
@@ -857,31 +862,152 @@ class LyricsTranslationService {
     final endAttr = RegExp(r'end="([^"]+)"');
     final pAgentAttr = RegExp(r'ttm:agent="([^"]+)"', caseSensitive: false);
 
+    final cjkRegExp = RegExp(r'[\u3040-\u30FF\u4E00-\u9FFF]');
+
     List<LyricWord> extractSpanWords(String htmlChunk) {
       final words = <LyricWord>[];
+      String accText = '';
+      int accStart = 0;
+      int accEnd = 0;
+      String pendingPrefix = '';
+      int prevEnd = -1;
+
+      void flushAcc() {
+        final cleaned = accText.trim();
+        if (cleaned.isNotEmpty) {
+          words.add(
+            LyricWord(
+              text: cleaned,
+              startMs: accStart,
+              endMs: accEnd > accStart ? accEnd : accStart + 180,
+            ),
+          );
+        }
+        accText = '';
+      }
+
       for (final sm in spanRegExp.allMatches(htmlChunk)) {
         final sAttrs = sm.group(1) ?? '';
         final rawWordHtml = sm.group(2) ?? '';
-        final wText = _decodeXmlEntities(
-          rawWordHtml.replaceAll(RegExp(r'<[^>]+>'), ''),
-        ).trim();
-        if (wText.isEmpty) continue;
         final sb = beginAttr.firstMatch(sAttrs);
         final se = endAttr.firstMatch(sAttrs);
+
+        // Inspect text/whitespace strictly between the previous </span> and this <span>.
+        // In Apple Music TTML, syllables inside the same word have NO whitespace between spans:
+        //   <span>Bi</span><span>ar</span><span>kan</span> <span>ha</span><span>ti</span>
+        if (prevEnd >= 0) {
+          final betweenRaw = htmlChunk.substring(prevEnd, sm.start);
+          final betweenText = _decodeXmlEntities(
+            betweenRaw.replaceAll(RegExp(r'<[^>]+>'), ''),
+          );
+          if (betweenText.isNotEmpty) {
+            final startsWs = RegExp(r'^\s').hasMatch(betweenText);
+            final endsWs = RegExp(r'\s$').hasMatch(betweenText);
+            final mid = betweenText.trim();
+            if (mid.isEmpty) {
+              // Pure whitespace between spans => word boundary!
+              flushAcc();
+            } else if (!startsWs && endsWs) {
+              // Trailing punctuation attached to previous word (e.g. ", ")
+              if (accText.isNotEmpty) {
+                accText += mid;
+                flushAcc();
+              } else {
+                pendingPrefix += mid;
+              }
+            } else if (startsWs && !endsWs) {
+              // Leading punctuation attached to next word (e.g. " '" or " (")
+              flushAcc();
+              pendingPrefix += mid;
+            } else if (startsWs && endsWs) {
+              // Standalone symbol surrounded by spaces (e.g. " - ")
+              flushAcc();
+              pendingPrefix = '$mid ';
+            } else {
+              // Inline connector with no spaces (e.g. "-" or "'")
+              if (accText.isNotEmpty) {
+                accText += mid;
+              } else {
+                pendingPrefix += mid;
+              }
+            }
+          }
+        }
+
+        final decodedSpan = _decodeXmlEntities(
+          rawWordHtml.replaceAll(RegExp(r'<[^>]+>'), ''),
+        );
+        final leadingWs = RegExp(r'^\s').hasMatch(decodedSpan);
+        final trailingWs = RegExp(r'\s$').hasMatch(decodedSpan);
+        final trimmed = decodedSpan.trim();
+
+        if (trimmed.isEmpty) {
+          if (decodedSpan.isNotEmpty) flushAcc();
+          prevEnd = sm.end;
+          continue;
+        }
+
         if (sb != null) {
           final ws = _parseTtmlTimestampMs(sb.group(1)!.trim());
           final we = se != null
               ? _parseTtmlTimestampMs(se.group(1)!.trim())
               : (ws + 260);
-          words.add(
-            LyricWord(
-              text: wText,
-              startMs: ws,
-              endMs: we > ws ? we : ws + 180,
-            ),
-          );
+          final safeEnd = we > ws ? we : ws + 180;
+
+          if (leadingWs && accText.isNotEmpty) {
+            flushAcc();
+          }
+
+          if (accText.isEmpty) {
+            accStart = ws;
+            accText = pendingPrefix + trimmed;
+            pendingPrefix = '';
+          } else {
+            accText += trimmed;
+          }
+          accEnd = safeEnd;
+
+          // Flush on trailing space, or keep CJK segments per-phrase so karaoke wipe works
+          final isCjkToken = cjkRegExp.hasMatch(trimmed);
+          if (trailingWs || (isCjkToken && accText.length >= 2)) {
+            flushAcc();
+          }
+        } else {
+          // Span without timestamp: keep text attached to current word if present
+          if (leadingWs) flushAcc();
+          if (accText.isNotEmpty) {
+            accText += trimmed;
+          } else {
+            pendingPrefix += trimmed;
+          }
+          if (trailingWs) flushAcc();
+        }
+
+        prevEnd = sm.end;
+      }
+
+      if (prevEnd >= 0 && prevEnd < htmlChunk.length) {
+        final tailText = _decodeXmlEntities(
+          htmlChunk.substring(prevEnd).replaceAll(RegExp(r'<[^>]+>'), ''),
+        );
+        final tailTrim = tailText.trim();
+        if (tailTrim.isNotEmpty && !RegExp(r'^\s').hasMatch(tailText)) {
+          if (accText.isNotEmpty) {
+            accText += tailTrim;
+          } else if (words.isNotEmpty) {
+            final last = words.removeLast();
+            words.add(
+              LyricWord(
+                text: '${last.text}$tailTrim',
+                startMs: last.startMs,
+                endMs: last.endMs,
+              ),
+            );
+          }
         }
       }
+
+      flushAcc();
       return words;
     }
 

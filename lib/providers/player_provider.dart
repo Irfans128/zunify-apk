@@ -130,6 +130,13 @@ class PlayerProvider extends ChangeNotifier {
   double _playbackPitch = 1.0;
   String _activeAudioFormatBadge = 'HI-RES AAC • 160 kbps';
 
+  // Zunify v3.0 A-B Loop, Favorite Moment Bookmarks & Dynamic Waveform Seekbar
+  Duration? _abLoopStart;
+  Duration? _abLoopEnd;
+  bool _abLoopSeekGuard = false;
+  bool _waveformSeekbarEnabled = true;
+  final Map<String, List<int>> _songBookmarks = {};
+
   static const MethodChannel _nativeChannel =
       MethodChannel('com.fannz.zunify/equalizer');
 
@@ -259,6 +266,18 @@ class PlayerProvider extends ChangeNotifier {
   double get playbackSpeed => _playbackSpeed;
   double get playbackPitch => _playbackPitch;
   String get activeAudioFormatBadge => _activeAudioFormatBadge;
+  Duration? get abLoopStart => _abLoopStart;
+  Duration? get abLoopEnd => _abLoopEnd;
+  bool get hasAbLoopPointA => _abLoopStart != null;
+  bool get isAbLoopActive =>
+      _abLoopStart != null &&
+      _abLoopEnd != null &&
+      _abLoopEnd! > _abLoopStart!;
+  bool get waveformSeekbarEnabled => _waveformSeekbarEnabled;
+  List<int> bookmarksForSong(String videoId) =>
+      List.unmodifiable(_songBookmarks[videoId] ?? const []);
+  List<int> get currentSongBookmarks =>
+      _currentSong == null ? const [] : bookmarksForSong(_currentSong!.videoId);
 
   bool get hasCustomSpeedOrPitch =>
       (_playbackSpeed - 1.0).abs() > 0.01 ||
@@ -353,6 +372,25 @@ class PlayerProvider extends ChangeNotifier {
     _hiRes24BitEnabled = prefs.getBool('hires_24bit_enabled_v3') ?? true;
     _bitPerfectDacEnabled =
         prefs.getBool('bit_perfect_dac_enabled_v3') ?? false;
+    _waveformSeekbarEnabled = prefs.getBool('waveform_seekbar_v3') ?? true;
+    final rawBm = prefs.getString('song_bookmarks_v3');
+    if (rawBm != null && rawBm.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawBm) as Map<String, dynamic>;
+        _songBookmarks.clear();
+        decoded.forEach((k, v) {
+          if (v is List) {
+            final list = v
+                .map((e) => (e as num?)?.toInt())
+                .whereType<int>()
+                .where((ms) => ms >= 0)
+                .toList()
+              ..sort();
+            if (list.isNotEmpty) _songBookmarks[k] = list;
+          }
+        });
+      } catch (_) {}
+    }
     unawaited(_refreshNetworkType());
     unawaited(_applyProAudioPrefsOnStartup());
 
@@ -484,10 +522,11 @@ class PlayerProvider extends ChangeNotifier {
       }
     });
 
-    // Coarse position updates (precise lyric sync runs on its own ticker) + Dual-Deck Automix + Doze-safe Sleep Timer check
+    // Coarse position updates (precise lyric sync runs on its own ticker) + A-B Loop + Dual-Deck Automix + Doze-safe Sleep Timer check
     deck.positionStream.listen((pos) {
       if (!identical(deck, _audioPlayer)) return;
       _updateActiveLyricLine(pos);
+      _handleAbLoopTick(pos);
       _handleCrossfadeTick(pos);
       _checkSleepTimerDeadline(fromStream: true);
       if (deck.playing) {
@@ -724,6 +763,8 @@ class PlayerProvider extends ChangeNotifier {
         _swapActiveDeck();
         _currentIndex = nextIndex;
         _currentSong = nextSong;
+        _abLoopStart = null;
+        _abLoopEnd = null;
         _activeAudioFormatBadge = nextBadge;
         _activeLyricIndex = -1;
         _lyricsOffsetMs = 0;
@@ -787,6 +828,17 @@ class PlayerProvider extends ChangeNotifier {
     });
   }
 
+  void _handleAbLoopTick(Duration pos) {
+    if (!isAbLoopActive || _abLoopSeekGuard || !_audioPlayer.playing) return;
+    if (pos >= _abLoopEnd!) {
+      _abLoopSeekGuard = true;
+      unawaited(seekTo(_abLoopStart!));
+      Future.delayed(const Duration(milliseconds: 260), () {
+        _abLoopSeekGuard = false;
+      });
+    }
+  }
+
   void _handleCrossfadeTick(Duration pos) {
     if (_crossfadeSeconds <= 0 ||
         !_audioPlayer.playing ||
@@ -794,6 +846,7 @@ class PlayerProvider extends ChangeNotifier {
         _isCrossfadingHandoff ||
         _isDualDeckOverlapping ||
         _isSleepFadingOut ||
+        isAbLoopActive ||
         _repeatMode == 2 ||
         _stopAfterCurrentSong) {
       return;
@@ -1386,6 +1439,8 @@ class PlayerProvider extends ChangeNotifier {
 
     _isLoadingTrack = true;
     _currentSong = song;
+    _abLoopStart = null;
+    _abLoopEnd = null;
     _activeLyricIndex = -1;
     _lyricsOffsetMs = 0;
     notifyListeners();
@@ -2633,6 +2688,93 @@ class PlayerProvider extends ChangeNotifier {
   Future<void> refreshUsbDacStatus() async {
     _usbDacStatus = await _equalizerService.getUsbDacStatus();
     notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // A-B Loop, Favorite Moment Bookmarks & Dynamic Waveform Seekbar
+  // ---------------------------------------------------------------------------
+  void setAbLoopPointA([Duration? at]) {
+    final pos = at ?? _audioPlayer.position;
+    _abLoopStart = pos;
+    if (_abLoopEnd != null &&
+        _abLoopEnd!.inMilliseconds <= _abLoopStart!.inMilliseconds + 800) {
+      _abLoopEnd = null;
+    }
+    notifyListeners();
+  }
+
+  void setAbLoopPointB([Duration? at]) {
+    final pos = at ?? _audioPlayer.position;
+    if (_abLoopStart == null) {
+      _abLoopStart = Duration.zero;
+    }
+    if (pos.inMilliseconds < _abLoopStart!.inMilliseconds) {
+      final prevA = _abLoopStart!;
+      _abLoopStart = pos;
+      _abLoopEnd = prevA;
+    } else {
+      _abLoopEnd = pos;
+    }
+    if ((_abLoopEnd!.inMilliseconds - _abLoopStart!.inMilliseconds) < 1000) {
+      _abLoopEnd = _abLoopStart! + const Duration(seconds: 2);
+    }
+    if (_audioPlayer.position >= _abLoopEnd!) {
+      unawaited(seekTo(_abLoopStart!));
+    }
+    notifyListeners();
+  }
+
+  void clearAbLoop() {
+    if (_abLoopStart == null && _abLoopEnd == null) return;
+    _abLoopStart = null;
+    _abLoopEnd = null;
+    notifyListeners();
+  }
+
+  Future<void> setWaveformSeekbarEnabled(bool enabled) async {
+    _waveformSeekbarEnabled = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('waveform_seekbar_v3', enabled);
+  }
+
+  Future<bool> addBookmarkForCurrentSong([Duration? at]) async {
+    final vid = _currentSong?.videoId;
+    if (vid == null || vid.isEmpty) return false;
+    final posMs = ((at ?? _audioPlayer.position).inMilliseconds / 1000).round() *
+        1000;
+    final list = List<int>.from(_songBookmarks[vid] ?? const []);
+    if (list.any((m) => (m - posMs).abs() < 1500)) {
+      return false;
+    }
+    if (list.length >= 8) {
+      list.removeAt(0);
+    }
+    list.add(posMs);
+    list.sort();
+    _songBookmarks[vid] = list;
+    notifyListeners();
+    await _persistBookmarks();
+    return true;
+  }
+
+  Future<void> removeBookmark(String videoId, int ms) async {
+    final list = List<int>.from(_songBookmarks[videoId] ?? const []);
+    if (!list.remove(ms)) return;
+    if (list.isEmpty) {
+      _songBookmarks.remove(videoId);
+    } else {
+      _songBookmarks[videoId] = list;
+    }
+    notifyListeners();
+    await _persistBookmarks();
+  }
+
+  Future<void> _persistBookmarks() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('song_bookmarks_v3', jsonEncode(_songBookmarks));
+    } catch (_) {}
   }
 
   Future<void> setBitPerfectDacEnabled(bool enabled) async {

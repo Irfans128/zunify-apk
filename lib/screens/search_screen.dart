@@ -1667,11 +1667,11 @@ class _SearchScreenState extends State<SearchScreen> {
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           itemCount: categories.length,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 2,
-            mainAxisSpacing: 11,
-            crossAxisSpacing: 11,
-            mainAxisExtent: 80,
+            mainAxisSpacing: 10,
+            crossAxisSpacing: 10,
+            mainAxisExtent: isBrutal ? 80 : 68,
           ),
           itemBuilder: (context, idx) {
             final item = categories[idx];
@@ -1681,12 +1681,12 @@ class _SearchScreenState extends State<SearchScreen> {
             final isLiquid = !isBrutal && !isIpod;
 
             if (isLiquid) {
-              final softTint = Color.lerp(cardColor, Colors.white, 0.36)!;
+              final softTint = Color.lerp(cardColor, Colors.white, 0.38)!;
               return LiquidGlassBox(
-                borderRadius: 20,
+                borderRadius: 18,
                 padding: EdgeInsets.zero,
                 tintColor: cardColor,
-                tintOpacity: 0.11,
+                tintOpacity: 0.12,
                 rimIntensity: 0.46,
                 onTap: () {
                   final q = item['query'] as String;
@@ -1694,21 +1694,21 @@ class _SearchScreenState extends State<SearchScreen> {
                   _performSearch(q, allowArtistCard: false);
                 },
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(18),
                   child: Stack(
                     children: [
-                      // Subtle internal ambient prism glow in bottom-right corner
+                      // Soft prism bloom behind left icon badge
                       Positioned(
-                        right: -18,
-                        bottom: -22,
+                        left: -14,
+                        top: -14,
                         child: Container(
-                          width: 78,
-                          height: 78,
+                          width: 68,
+                          height: 68,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             gradient: RadialGradient(
                               colors: [
-                                cardColor.withOpacity(0.42),
+                                cardColor.withOpacity(0.36),
                                 cardColor.withOpacity(0.0),
                               ],
                             ),
@@ -1716,64 +1716,65 @@ class _SearchScreenState extends State<SearchScreen> {
                         ),
                       ),
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 10,
+                        ),
+                        child: Row(
                           children: [
-                            Row(
-                              children: [
-                                Container(
-                                  width: 26,
-                                  height: 26,
-                                  decoration: BoxDecoration(
-                                    color: cardColor.withOpacity(0.20),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: softTint.withOpacity(0.32),
-                                      width: 0.8,
+                            Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
+                                color: cardColor.withOpacity(0.22),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: softTint.withOpacity(0.34),
+                                  width: 0.9,
+                                ),
+                              ),
+                              child: Icon(
+                                iconData,
+                                color: softTint,
+                                size: 19,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    item['title'] as String,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.plusJakartaSans(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 13.2,
+                                      letterSpacing: -0.25,
                                     ),
                                   ),
-                                  child: Icon(
-                                    iconData,
-                                    color: softTint,
-                                    size: 14,
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    item['subtitle'] as String,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: Colors.white.withOpacity(0.58),
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 10.6,
+                                    ),
                                   ),
-                                ),
-                                const Spacer(),
-                                Icon(
-                                  Icons.arrow_forward_ios_rounded,
-                                  color: Colors.white.withOpacity(0.28),
-                                  size: 11,
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  item['title'] as String,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.plusJakartaSans(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 13.8,
-                                    letterSpacing: -0.25,
-                                  ),
-                                ),
-                                Text(
-                                  item['subtitle'] as String,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: Colors.white.withOpacity(0.58),
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 10.8,
-                                  ),
-                                ),
-                              ],
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              color: Colors.white.withOpacity(0.30),
+                              size: 16,
                             ),
                           ],
                         ),
@@ -1784,7 +1785,100 @@ class _SearchScreenState extends State<SearchScreen> {
               );
             }
 
-            final tileRadius = isBrutal ? 13.0 : 16.0;
+            if (isIpod) {
+              return IosSpringButton(
+                borderRadius: 14,
+                onTap: () {
+                  final q = item['query'] as String;
+                  _searchController.text = item['title'] as String;
+                  _performSearch(q, allowArtistCard: false);
+                },
+                child: Container(
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0xFFF7F9FB), Color(0xFFE7ECF1)],
+                    ),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: const Color(0xFFC4CCD6),
+                      width: 1.0,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.05),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 9,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: cardColor.withOpacity(0.14),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: cardColor.withOpacity(0.28),
+                            width: 0.9,
+                          ),
+                        ),
+                        child: Icon(
+                          iconData,
+                          color: cardColor,
+                          size: 18,
+                        ),
+                      ),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              item['title'] as String,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.plusJakartaSans(
+                                color: theme.textPrimary,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13.0,
+                                letterSpacing: -0.25,
+                              ),
+                            ),
+                            const SizedBox(height: 1.5),
+                            Text(
+                              item['subtitle'] as String,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: theme.textMuted,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 10.4,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        color: theme.textMuted.withOpacity(0.70),
+                        size: 16,
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            const tileRadius = 13.0;
 
             return IosSpringButton(
               borderRadius: tileRadius,
@@ -1795,23 +1889,19 @@ class _SearchScreenState extends State<SearchScreen> {
               },
               child: Container(
                 decoration: BoxDecoration(
-                  color: isBrutal ? cardColor : theme.cardBgColor,
+                  color: cardColor,
                   borderRadius: BorderRadius.circular(tileRadius),
                   border: Border.all(
-                    color: isBrutal
-                        ? theme.brutalBorderColor
-                        : theme.dividerColor,
-                    width: isBrutal ? 2.0 : 1.0,
+                    color: theme.brutalBorderColor,
+                    width: 2.0,
                   ),
-                  boxShadow: isBrutal
-                      ? [
-                          BoxShadow(
-                            color: theme.brutalShadowColor,
-                            blurRadius: 0,
-                            offset: const Offset(3.0, 3.0),
-                          ),
-                        ]
-                      : null,
+                  boxShadow: [
+                    BoxShadow(
+                      color: theme.brutalShadowColor,
+                      blurRadius: 0,
+                      offset: const Offset(3.0, 3.0),
+                    ),
+                  ],
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: Stack(
@@ -1824,9 +1914,7 @@ class _SearchScreenState extends State<SearchScreen> {
                         child: Icon(
                           iconData,
                           size: 58,
-                          color: isIpod
-                              ? cardColor.withOpacity(0.14)
-                              : Colors.white.withOpacity(0.20),
+                          color: Colors.white.withOpacity(0.20),
                         ),
                       ),
                     ),
@@ -1841,7 +1929,7 @@ class _SearchScreenState extends State<SearchScreen> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: GoogleFonts.plusJakartaSans(
-                              color: isIpod ? theme.textPrimary : Colors.white,
+                              color: Colors.white,
                               fontWeight: FontWeight.w800,
                               fontSize: 14.2,
                               letterSpacing: -0.3,
@@ -1852,9 +1940,7 @@ class _SearchScreenState extends State<SearchScreen> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: isIpod
-                                  ? theme.textMuted
-                                  : Colors.white.withOpacity(0.84),
+                              color: Colors.white.withOpacity(0.84),
                               fontWeight: FontWeight.w600,
                               fontSize: 11.2,
                             ),
