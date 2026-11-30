@@ -2318,6 +2318,285 @@ class LyricsTranslationService {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // ROMANIZATION ENGINE (Romaji / Revised Korean / Pinyin / Cyrillic / Thai)
+  // Online Google `dt=rm` batch transliteration + offline deterministic fallback
+  // ---------------------------------------------------------------------------
+  static final RegExp _nonLatinCharRe = RegExp(
+    r'[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u1100-\u11FF\u0400-\u04FF\u0E00-\u0E7F\u0600-\u06FF]',
+  );
+
+  Future<SyncedLyrics> romanizeLyrics(SyncedLyrics rawLyrics) async {
+    if (rawLyrics.lines.isEmpty || !rawLyrics.hasNonLatinScript) {
+      return rawLyrics;
+    }
+    if (rawLyrics.lines.any((l) => (l.romanizedText ?? '').isNotEmpty)) {
+      return rawLyrics;
+    }
+
+    // Collect unique non-Latin lines (deduplicated so choruses only process once)
+    final uniqueLines = <String>[];
+    final seen = <String>{};
+    for (final line in rawLyrics.lines) {
+      final t = line.originalText.trim();
+      if (t.isEmpty || t.startsWith('♪') || !_nonLatinCharRe.hasMatch(t)) {
+        continue;
+      }
+      if (seen.add(t)) uniqueLines.add(t);
+    }
+    if (uniqueLines.isEmpty) return rawLyrics;
+
+    final romanMap = <String, String>{};
+
+    // Process in chunks of 16 lines via Google `dt=rm` POST
+    const chunkSize = 16;
+    for (int i = 0; i < uniqueLines.length; i += chunkSize) {
+      final chunk = uniqueLines.sublist(
+        i,
+        (i + chunkSize).clamp(0, uniqueLines.length),
+      );
+      final online = await _fetchGoogleRomanizationChunk(chunk);
+      if (online != null && online.length == chunk.length) {
+        for (int j = 0; j < chunk.length; j++) {
+          final r = online[j].trim();
+          if (r.isNotEmpty && r.toLowerCase() != chunk[j].toLowerCase()) {
+            romanMap[chunk[j]] = r;
+          }
+        }
+      } else {
+        // Fallback per-line parallel batch (max 4 concurrent) if chunk alignment drifted
+        for (final line in chunk) {
+          final single = await _fetchGoogleRomanizationChunk([line]);
+          final r = (single != null && single.isNotEmpty)
+              ? single.first.trim()
+              : _localOfflineRomanize(line);
+          if (r.isNotEmpty && r.toLowerCase() != line.toLowerCase()) {
+            romanMap[line] = r;
+          }
+        }
+      }
+    }
+
+    // Fill any remaining un-romanized lines using local Hangul/Kana/Cyrillic fallback
+    for (final line in uniqueLines) {
+      if (!romanMap.containsKey(line)) {
+        final local = _localOfflineRomanize(line);
+        if (local.isNotEmpty && local.toLowerCase() != line.toLowerCase()) {
+          romanMap[line] = local;
+        }
+      }
+    }
+
+    if (romanMap.isEmpty) return rawLyrics;
+
+    final updatedLines = rawLyrics.lines.map((l) {
+      final rom = romanMap[l.originalText.trim()];
+      return rom != null ? l.copyWith(romanizedText: rom) : l;
+    }).toList();
+
+    final updated = SyncedLyrics(
+      videoId: rawLyrics.videoId,
+      isSynced: rawLyrics.isSynced,
+      isOriginalIndonesian: rawLyrics.isOriginalIndonesian,
+      lines: updatedLines,
+      sourceName: rawLyrics.sourceName,
+    );
+    _cacheLyrics(rawLyrics.videoId, updated);
+    return updated;
+  }
+
+  Future<List<String>?> _fetchGoogleRomanizationChunk(List<String> lines) async {
+    try {
+      final joined = lines.join('\n');
+      final uri = Uri.parse(
+        'https://translate.googleapis.com/translate_a/single'
+        '?client=gtx&sl=auto&tl=en&dt=rm',
+      );
+      final res = await _http
+          .post(
+            uri,
+            headers: const {
+              'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+              'User-Agent': 'Mozilla/5.0 (Linux; Android 14)',
+            },
+            body: {'q': joined},
+          )
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode != 200) return null;
+
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      if (decoded is! List || decoded.isEmpty || decoded[0] is! List) {
+        return null;
+      }
+
+      // Google `dt=rm` returns source transliteration at index [3] of the entry list
+      final entries = decoded[0] as List;
+      final buf = StringBuffer();
+      for (final e in entries) {
+        if (e is List && e.length > 3 && e[3] is String) {
+          buf.write(e[3] as String);
+        }
+      }
+      final fullRom = buf.toString().trim();
+      if (fullRom.isEmpty) return null;
+
+      final split = fullRom
+          .split('\n')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+      if (split.length == lines.length) return split;
+      if (lines.length == 1) return [fullRom.replaceAll('\n', ' ').trim()];
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Zero-dependency deterministic local transliterator for Korean Hangul (Revised Romanization),
+  /// Japanese Hiragana/Katakana (Hepburn Romaji), and Russian Cyrillic.
+  String _localOfflineRomanize(String input) {
+    const hangulInit = [
+      'g', 'kk', 'n', 'd', 'tt', 'r', 'm', 'b', 'pp', 's',
+      'ss', '', 'j', 'jj', 'ch', 'k', 't', 'p', 'h',
+    ];
+    const hangulMed = [
+      'a', 'ae', 'ya', 'yae', 'eo', 'e', 'yeo', 'ye', 'o', 'wa',
+      'wae', 'oe', 'yo', 'u', 'wo', 'we', 'wi', 'yu', 'eu', 'ui', 'i',
+    ];
+    const hangulFin = [
+      '', 'k', 'k', 'k', 'n', 'n', 'n', 't', 'l', 'l',
+      'l', 'l', 'l', 'l', 'l', 'l', 'm', 'p', 'p', 't',
+      't', 'ng', 't', 't', 'k', 't', 'p', 't',
+    ];
+    const kanaMap = <String, String>{
+      'きゃ': 'kya', 'きゅ': 'kyu', 'きょ': 'kyo',
+      'しゃ': 'sha', 'しゅ': 'shu', 'しょ': 'sho',
+      'ちゃ': 'cha', 'ちゅ': 'chu', 'ちょ': 'cho',
+      'にゃ': 'nya', 'にゅ': 'nyu', 'にょ': 'nyo',
+      'ひゃ': 'hya', 'ひゅ': 'hyu', 'ひょ': 'hyo',
+      'みゃ': 'mya', 'みゅ': 'myu', 'みょ': 'myo',
+      'りゃ': 'rya', 'りゅ': 'ryu', 'りょ': 'ryo',
+      'ぎゃ': 'gya', 'ぎゅ': 'gyu', 'ぎょ': 'gyo',
+      'じゃ': 'ja', 'じゅ': 'ju', 'じょ': 'jo',
+      'びゃ': 'bya', 'びゅ': 'byu', 'びょ': 'byo',
+      'ぴゃ': 'pya', 'ぴゅ': 'pyu', 'ぴょ': 'pyo',
+      'あ': 'a', 'い': 'i', 'う': 'u', 'え': 'e', 'お': 'o',
+      'か': 'ka', 'き': 'ki', 'く': 'ku', 'け': 'ke', 'こ': 'ko',
+      'さ': 'sa', 'し': 'shi', 'す': 'su', 'せ': 'se', 'そ': 'so',
+      'た': 'ta', 'ち': 'chi', 'つ': 'tsu', 'て': 'te', 'と': 'to',
+      'な': 'na', 'に': 'ni', 'ぬ': 'nu', 'ね': 'ne', 'の': 'no',
+      'は': 'ha', 'ひ': 'hi', 'ふ': 'fu', 'へ': 'he', 'ほ': 'ho',
+      'ま': 'ma', 'み': 'mi', 'む': 'mu', 'め': 'me', 'も': 'mo',
+      'や': 'ya', 'ゆ': 'yu', 'よ': 'yo',
+      'ら': 'ra', 'り': 'ri', 'る': 'ru', 'れ': 're', 'ろ': 'ro',
+      'わ': 'wa', 'を': 'o', 'ん': 'n',
+      'が': 'ga', 'ぎ': 'gi', 'ぐ': 'gu', 'げ': 'ge', 'ご': 'go',
+      'ざ': 'za', 'じ': 'ji', 'ず': 'zu', 'ぜ': 'ze', 'ぞ': 'zo',
+      'だ': 'da', 'ぢ': 'ji', 'づ': 'zu', 'で': 'de', 'ど': 'do',
+      'ば': 'ba', 'び': 'bi', 'ぶ': 'bu', 'べ': 'be', 'ぼ': 'bo',
+      'ぱ': 'pa', 'ぴ': 'pi', 'ぷ': 'pu', 'ぺ': 'pe', 'ぽ': 'po',
+      'ぁ': 'a', 'ぃ': 'i', 'ぅ': 'u', 'ぇ': 'e', 'ぉ': 'o',
+    };
+    const cyrMap = <String, String>{
+      'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'yo',
+      'ж': 'zh', 'з': 'z', 'и': 'i', 'й': 'y', 'к': 'k', 'л': 'l', 'м': 'm',
+      'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u',
+      'ф': 'f', 'х': 'kh', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'shch',
+      'ъ': '', 'ы': 'y', 'ь': '', 'э': 'e', 'ю': 'yu', 'я': 'ya',
+    };
+
+    // Normalize Katakana (U+30A1..U+30F6) -> Hiragana (U+3041..U+3096) for unified mapping
+    final normBuf = StringBuffer();
+    for (final rune in input.runes) {
+      if (rune >= 0x30A1 && rune <= 0x30F6) {
+        normBuf.writeCharCode(rune - 0x60);
+      } else {
+        normBuf.writeCharCode(rune);
+      }
+    }
+    final normalized = normBuf.toString();
+
+    final out = StringBuffer();
+    bool geminateNext = false;
+    bool changed = false;
+
+    for (int i = 0; i < normalized.length; i++) {
+      final code = normalized.codeUnitAt(i);
+
+      // Korean Hangul syllable block (U+AC00..U+D7A3)
+      if (code >= 0xAC00 && code <= 0xD7A3) {
+        final sIdx = code - 0xAC00;
+        final lead = sIdx ~/ 588;
+        final vowel = (sIdx % 588) ~/ 28;
+        final tail = sIdx % 28;
+        out.write(hangulInit[lead]);
+        out.write(hangulMed[vowel]);
+        out.write(hangulFin[tail]);
+        changed = true;
+        continue;
+      }
+
+      final ch = normalized[i];
+
+      // Japanese small tsu (geminates next consonant)
+      if (ch == 'っ') {
+        geminateNext = true;
+        changed = true;
+        continue;
+      }
+      // Prolonged sound mark 'ー'
+      if (ch == 'ー') {
+        final prev = out.toString();
+        if (prev.isNotEmpty) {
+          final last = prev[prev.length - 1];
+          if ('aeiou'.contains(last)) out.write(last);
+        }
+        changed = true;
+        continue;
+      }
+
+      // 2-char kana digraphs (しゃ, きょ, etc.)
+      if (i + 1 < normalized.length) {
+        final pair = normalized.substring(i, i + 2);
+        final mappedPair = kanaMap[pair];
+        if (mappedPair != null) {
+          if (geminateNext && mappedPair.isNotEmpty) {
+            out.write(mappedPair[0]);
+            geminateNext = false;
+          }
+          out.write(mappedPair);
+          i++;
+          changed = true;
+          continue;
+        }
+      }
+
+      final mappedKana = kanaMap[ch];
+      if (mappedKana != null) {
+        if (geminateNext && mappedKana.isNotEmpty) {
+          out.write(mappedKana[0]);
+          geminateNext = false;
+        }
+        out.write(mappedKana);
+        changed = true;
+        continue;
+      }
+
+      final mappedCyr = cyrMap[ch.toLowerCase()];
+      if (mappedCyr != null) {
+        out.write(mappedCyr);
+        changed = true;
+        continue;
+      }
+
+      geminateNext = false;
+      out.write(ch);
+    }
+
+    return changed ? out.toString().replaceAll(RegExp(r'\s+'), ' ').trim() : '';
+  }
+
   SyncedLyrics _emptyFallback(String videoId) {
     return SyncedLyrics(
       videoId: videoId,

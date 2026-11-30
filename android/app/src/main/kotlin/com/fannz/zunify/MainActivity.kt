@@ -85,40 +85,12 @@ class MainActivity : AudioServiceFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableHighRefreshRate()
         ZunifyFcmHelper.initAndSubscribe(this)
     }
 
     override fun onResume() {
         super.onResume()
-        enableHighRefreshRate()
         ZunifyFcmHelper.initAndSubscribe(this)
-    }
-
-    /**
-     * Unlocks native 90Hz / 120Hz / 144Hz High Refresh Rate display mode on Android M+
-     */
-    @Suppress("DEPRECATION")
-    private fun enableHighRefreshRate() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                val display = windowManager.defaultDisplay ?: return
-                val modes = display.supportedModes ?: return
-                val currentMode = display.mode ?: return
-                val bestMode = modes
-                    .filter {
-                        it.physicalWidth == currentMode.physicalWidth &&
-                        it.physicalHeight == currentMode.physicalHeight
-                    }
-                    .maxByOrNull { it.refreshRate }
-                if (bestMode != null && bestMode.refreshRate > 60f) {
-                    val params = window.attributes
-                    params.preferredDisplayModeId = bestMode.modeId
-                    params.preferredRefreshRate = bestMode.refreshRate
-                    window.attributes = params
-                }
-            } catch (_: Exception) {}
-        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -218,6 +190,29 @@ class MainActivity : AudioServiceFragmentActivity() {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "updateHomeWidget" -> {
+                    val title = call.argument<String>("title") ?: ""
+                    val artist = call.argument<String>("artist") ?: ""
+                    val artUrl = call.argument<String>("artUrl") ?: ""
+                    val isPlaying = call.argument<Boolean>("isPlaying") ?: false
+                    val themeStyle = call.argument<String>("themeStyle") ?: "liquid"
+                    val accentColor = (call.argument<Number>("accentColor")?.toInt())
+                        ?: Color.parseColor("#38BDF8")
+                    try {
+                        ZunifyMusicWidgetProvider.updateFromFlutter(
+                            context = applicationContext,
+                            title = title,
+                            artist = artist,
+                            artUrl = artUrl,
+                            isPlaying = isPlaying,
+                            themeStyle = themeStyle,
+                            accentColor = accentColor
+                        )
                         result.success(true)
                     } catch (_: Exception) {
                         result.success(false)

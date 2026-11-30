@@ -1268,6 +1268,20 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                 ),
               ),
             ),
+            if (lyrics != null && lyrics.hasNonLatinScript) ...[
+              IosGlassIconButton(
+                icon: player.isRomanizingLyrics
+                    ? Icons.hourglass_top_rounded
+                    : Icons.abc_rounded,
+                size: 36,
+                iconSize: 20,
+                activeColor: accent,
+                isActive: player.showRomanization,
+                tooltip: 'Cara Baca (Romaji / Latin)',
+                onTap: () => player.toggleRomanizationDisplay(),
+              ),
+              const SizedBox(width: 6),
+            ],
             if (lyrics != null && lyrics.shouldShowTranslation) ...[
               IosGlassIconButton(
                 icon: Icons.translate_rounded,
@@ -2725,6 +2739,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                     isActive: isActive,
                                     inactiveOpacity: itemOpacity,
                                     line: line,
+                                    romanizedText: (player.showRomanization &&
+                                            lyrics.hasNonLatinScript)
+                                        ? line.romanizedText
+                                        : null,
                                     translatedText: (player.showTranslation &&
                                             lyrics.shouldShowTranslation)
                                         ? line.translatedIndoText
@@ -3012,6 +3030,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     required bool isActive,
     required double inactiveOpacity,
     required LyricLine line,
+    required String? romanizedText,
     required String? translatedText,
     required ThemeProvider theme,
     required Color accent,
@@ -3086,6 +3105,21 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   fontSize: 16.0 * fontScale,
                   fontWeight: FontWeight.w700,
                   height: 1.25,
+                ),
+              ),
+            ],
+            if (romanizedText != null && romanizedText.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                romanizedText,
+                textAlign: textAlign,
+                softWrap: true,
+                style: GoogleFonts.plusJakartaSans(
+                  color: (theme.isLightCanvas ? theme.accentText : accent)
+                      .withOpacity((inactiveOpacity * 0.90).clamp(0.14, 0.72)),
+                  fontSize: 13.5 * fontScale,
+                  fontWeight: FontWeight.w700,
+                  height: 1.28,
                 ),
               ),
             ],
@@ -3199,6 +3233,24 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   fontWeight: FontWeight.w700,
                   height: 1.24,
                   letterSpacing: -0.25,
+                ),
+              ),
+            ],
+
+            if (romanizedText != null && romanizedText.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                romanizedText,
+                textAlign: textAlign,
+                softWrap: true,
+                style: GoogleFonts.plusJakartaSans(
+                  color: theme.isLightCanvas
+                      ? theme.accentText
+                      : Color.lerp(accent, Colors.white, 0.35),
+                  fontSize: 15.0 * fontScale,
+                  fontWeight: FontWeight.w700,
+                  height: 1.30,
+                  letterSpacing: -0.1,
                 ),
               ),
             ],

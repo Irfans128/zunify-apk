@@ -206,6 +206,39 @@ class _IpodClassicPlayerState extends State<IpodClassicPlayer> {
                                   ),
                                 ),
                                 if (widget.showLyrics &&
+                                    (player.currentLyrics?.hasNonLatinScript ??
+                                        false))
+                                  GestureDetector(
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      player.toggleRomanizationDisplay();
+                                    },
+                                    child: Container(
+                                      margin: const EdgeInsets.only(right: 6),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6.5,
+                                        vertical: 2.2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: player.showRomanization
+                                            ? const Color(0xFF2563EB)
+                                            : Colors.black.withOpacity(0.08),
+                                        borderRadius: BorderRadius.circular(5),
+                                      ),
+                                      child: Text(
+                                        player.isRomanizingLyrics ? '...' : 'Aa',
+                                        style: TextStyle(
+                                          color: player.showRomanization
+                                              ? Colors.white
+                                              : lcdInk,
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w900,
+                                          letterSpacing: 0.2,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                if (widget.showLyrics &&
                                     (player.currentLyrics
                                             ?.shouldShowTranslation ??
                                         false))
@@ -668,6 +701,13 @@ class _IpodClassicPlayerState extends State<IpodClassicPlayer> {
             activeLine.backgroundText!.trim().isNotEmpty)
         ? activeLine.backgroundText!.trim().toLowerCase()
         : null;
+    final String? romanizedText = (!isBlankRest &&
+            player.showRomanization &&
+            lyrics.hasNonLatinScript &&
+            activeLine.romanizedText != null &&
+            activeLine.romanizedText!.trim().isNotEmpty)
+        ? activeLine.romanizedText!.trim().toLowerCase()
+        : null;
     final String? translatedText = (!isBlankRest &&
             player.showTranslation &&
             lyrics.shouldShowTranslation &&
@@ -728,8 +768,22 @@ class _IpodClassicPlayerState extends State<IpodClassicPlayer> {
                                   ),
                                 ),
                               ],
+                              if (romanizedText != null) ...[
+                                const SizedBox(height: 8),
+                                _buildBratJustifiedTextBlock(
+                                  text: romanizedText,
+                                  wordCount: romanizedText
+                                      .split(RegExp(r'\s+'))
+                                      .length,
+                                  fontSize: (baseFontSize * 0.66).clamp(
+                                    13.2,
+                                    15.8,
+                                  ),
+                                  color: const Color(0xFF2563EB),
+                                ),
+                              ],
                               if (translatedText != null) ...[
-                                const SizedBox(height: 12),
+                                const SizedBox(height: 10),
                                 _buildBratJustifiedTextBlock(
                                   text: translatedText,
                                   wordCount: translatedText

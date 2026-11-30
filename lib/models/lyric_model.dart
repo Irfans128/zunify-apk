@@ -27,6 +27,7 @@ class LyricLine {
   final int? endTimeMs;
   final String originalText;
   final String? translatedIndoText;
+  final String? romanizedText;
   final List<LyricWord> words;
 
   /// Duet vocal side: 'v1' (left/primary), 'v2' (right/secondary), 'group' (both/center), or null
@@ -44,6 +45,7 @@ class LyricLine {
     this.endTimeMs,
     required this.originalText,
     this.translatedIndoText,
+    this.romanizedText,
     this.words = const [],
     this.vocalAgent,
     this.backgroundText,
@@ -56,6 +58,7 @@ class LyricLine {
     int? endTimeMs,
     String? originalText,
     String? translatedIndoText,
+    String? romanizedText,
     List<LyricWord>? words,
     String? vocalAgent,
     String? backgroundText,
@@ -67,6 +70,7 @@ class LyricLine {
       endTimeMs: endTimeMs ?? this.endTimeMs,
       originalText: originalText ?? this.originalText,
       translatedIndoText: translatedIndoText ?? this.translatedIndoText,
+      romanizedText: romanizedText ?? this.romanizedText,
       words: words ?? this.words,
       vocalAgent: vocalAgent ?? this.vocalAgent,
       backgroundText: backgroundText ?? this.backgroundText,
@@ -80,6 +84,7 @@ class LyricLine {
         if (endTimeMs != null) 'endTimeMs': endTimeMs,
         'originalText': originalText,
         'translatedIndoText': translatedIndoText,
+        if (romanizedText != null) 'romanizedText': romanizedText,
         if (words.isNotEmpty) 'words': words.map((w) => w.toJson()).toList(),
         if (vocalAgent != null) 'vocalAgent': vocalAgent,
         if (backgroundText != null) 'backgroundText': backgroundText,
@@ -95,6 +100,7 @@ class LyricLine {
         endTimeMs: (json['endTimeMs'] as num?)?.toInt(),
         originalText: json['originalText'] as String? ?? '',
         translatedIndoText: json['translatedIndoText'] as String?,
+        romanizedText: json['romanizedText'] as String?,
         words: ((json['words'] as List<dynamic>?) ?? [])
             .map((e) => LyricWord.fromJson(e as Map<String, dynamic>))
             .toList(),
@@ -124,6 +130,20 @@ class SyncedLyrics {
 
   /// Returns true when Indonesian translation should be displayed under each line
   bool get shouldShowTranslation => !isOriginalIndonesian;
+
+  /// True when lyrics contain Japanese, Korean, Chinese, Cyrillic, Thai, or Arabic script
+  /// so the "Cara Baca (Romanisasi)" button automatically appears for those songs!
+  bool get hasNonLatinScript {
+    final re = RegExp(
+      r'[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u1100-\u11FF\u0400-\u04FF\u0E00-\u0E7F\u0600-\u06FF]',
+    );
+    int matches = 0;
+    for (final line in lines) {
+      matches += re.allMatches(line.originalText).length;
+      if (matches >= 6) return true;
+    }
+    return false;
+  }
 
   /// Returns true when the song has alternating singers (v1 & v2) for Spotify/Apple Music 2-side layout
   bool get hasMultipleSingers {

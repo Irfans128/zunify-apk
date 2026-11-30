@@ -79,6 +79,22 @@
             </intent-filter>
         </receiver>
 
+        <!-- Zunify 3-Theme Home Screen Music Widget -->
+        <receiver
+            android:name=".ZunifyMusicWidgetProvider"
+            android:exported="true"
+            android:label="@string/zunify_widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.fannz.zunify.widget.PLAY_PAUSE" />
+                <action android:name="com.fannz.zunify.widget.PREV" />
+                <action android:name="com.fannz.zunify.widget.NEXT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/zunify_music_widget_info" />
+        </receiver>
+
         <!-- Weekly Rapot Scheduled Notification Receivers -->
         <receiver
             android:exported="false"

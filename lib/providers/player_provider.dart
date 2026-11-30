@@ -13,8 +13,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/lyric_model.dart';
 import '../models/song_model.dart';
 import '../models/weekly_rapot_model.dart';
+import '../services/audio_cache_service.dart';
 import '../services/download_service.dart';
 import '../services/equalizer_service.dart';
+import '../services/home_widget_service.dart';
 import '../services/lyrics_translation_service.dart';
 import '../services/rapot_service.dart';
 import '../services/ytmusic_service.dart';
@@ -155,6 +157,8 @@ class PlayerProvider extends ChangeNotifier {
   bool _isTranslatingLyrics = false;
   int _activeLyricIndex = -1; // -1 = intro (before the first line)
   bool _showTranslation = false; // Manual translation button (OFF by default)
+  bool _showRomanization = false; // Manual Romanization (Romaji/Hangul/Pinyin)
+  bool _isRomanizingLyrics = false;
   int _lyricsOffsetMs = 0; // User adjustable offset (-5000 .. +5000)
   Timer? _lyricsTicker;
 
@@ -324,6 +328,8 @@ class PlayerProvider extends ChangeNotifier {
   bool get isTranslatingLyrics => _isTranslatingLyrics;
   int get activeLyricIndex => _activeLyricIndex;
   bool get showTranslation => _showTranslation;
+  bool get showRomanization => _showRomanization;
+  bool get isRomanizingLyrics => _isRomanizingLyrics;
   int get lyricsOffsetMs => _lyricsOffsetMs;
 
   bool get hasActiveSleepTimer =>
@@ -393,6 +399,7 @@ class PlayerProvider extends ChangeNotifier {
     }
     unawaited(_refreshNetworkType());
     unawaited(_applyProAudioPrefsOnStartup());
+    unawaited(AudioCacheService.instance.init());
 
     // v1.6: Equalizer defaults to OFF + flat (new key so old installs reset too)
     _eqEnabled = prefs.getBool('eq_enabled_v2') ?? false;
@@ -444,6 +451,7 @@ class PlayerProvider extends ChangeNotifier {
             );
           }
           unawaited(_loadLyricsForSong(_currentSong!));
+          _syncHomeWidget();
         }
       } catch (_) {}
     }
@@ -561,8 +569,12 @@ class PlayerProvider extends ChangeNotifier {
 
       if (_lastNotifiedPlaying != state.playing ||
           _lastNotifiedProcessing != state.processingState) {
+        final playStateChanged = _lastNotifiedPlaying != state.playing;
         _lastNotifiedPlaying = state.playing;
         _lastNotifiedProcessing = state.processingState;
+        if (playStateChanged) {
+          _syncHomeWidget();
+        }
         notifyListeners();
       }
     });
@@ -590,6 +602,8 @@ class PlayerProvider extends ChangeNotifier {
     _currentLyrics = _sanitizeLyrics(chosen);
     _showTranslation = false;
     _isTranslatingLyrics = false;
+    _showRomanization = false;
+    _isRomanizingLyrics = false;
     _updateActiveLyricLine(_audioPlayer.position);
     _startLyricsTicker();
     notifyListeners();
@@ -658,27 +672,40 @@ class PlayerProvider extends ChangeNotifier {
         formatBadge = isFlac ? 'Offline • FLAC Lossless' : 'Offline • Tinggi';
         await standby.setFilePath(offlineCopy.localFilePath!);
       } else {
-        if (_offlineModeEnabled) {
-          _isPreCueingNext = false;
-          return;
+        final cachedHit =
+            await AudioCacheService.instance.getCachedTrack(nextSong.videoId);
+        if (cachedHit != null) {
+          formatBadge = cachedHit.formatBadge;
+          await standby.setFilePath(cachedHit.filePath);
+        } else {
+          if (_offlineModeEnabled) {
+            _isPreCueingNext = false;
+            return;
+          }
+          final resolved = await _ytMusicService.resolveAudioStream(
+            nextSong.videoId,
+            highQuality: _audioQualityTier == 'high' ||
+                _audioQualityTier == 'lossless',
+            qualityTier: _audioQualityTier,
+            song: nextSong,
+            preferHiRes: _hiRes24BitEnabled,
+          );
+          if (resolved == null || _preCuedVideoId != nextSong.videoId) {
+            _isPreCueingNext = false;
+            return;
+          }
+          final br = resolved.bitrateKbps > 0 ? resolved.bitrateKbps : 160;
+          formatBadge = resolved.formatLabel ?? '$br kbps';
+          await standby.setAudioSource(
+            AudioSource.uri(resolved.url, headers: resolved.headers),
+          );
+          AudioCacheService.instance.cacheInBackground(
+            videoId: nextSong.videoId,
+            uri: resolved.url,
+            formatBadge: formatBadge,
+            headers: resolved.headers,
+          );
         }
-        final resolved = await _ytMusicService.resolveAudioStream(
-          nextSong.videoId,
-          highQuality: _audioQualityTier == 'high' ||
-              _audioQualityTier == 'lossless',
-          qualityTier: _audioQualityTier,
-          song: nextSong,
-          preferHiRes: _hiRes24BitEnabled,
-        );
-        if (resolved == null || _preCuedVideoId != nextSong.videoId) {
-          _isPreCueingNext = false;
-          return;
-        }
-        final br = resolved.bitrateKbps > 0 ? resolved.bitrateKbps : 160;
-        formatBadge = resolved.formatLabel ?? '$br kbps';
-        await standby.setAudioSource(
-          AudioSource.uri(resolved.url, headers: resolved.headers),
-        );
       }
 
       if (_preCuedVideoId != nextSong.videoId) {
@@ -766,6 +793,7 @@ class PlayerProvider extends ChangeNotifier {
         _abLoopStart = null;
         _abLoopEnd = null;
         _activeAudioFormatBadge = nextBadge;
+        _syncHomeWidget();
         _activeLyricIndex = -1;
         _lyricsOffsetMs = 0;
         _trackPlayStartedAt = DateTime.now();
@@ -1017,6 +1045,45 @@ class PlayerProvider extends ChangeNotifier {
         }
       }
       _isTranslatingLyrics = false;
+      notifyListeners();
+    }
+  }
+
+  /// Triggered when the user taps "Cara Baca" (Romaji / Hangul / Pinyin)
+  Future<void> toggleRomanizationDisplay() async {
+    if (_showRomanization) {
+      _showRomanization = false;
+      notifyListeners();
+      return;
+    }
+
+    _showRomanization = true;
+    notifyListeners();
+
+    final lyrics = _currentLyrics;
+    if (lyrics == null ||
+        !lyrics.hasNonLatinScript ||
+        lyrics.lines.length <= 1) {
+      return;
+    }
+
+    final alreadyRomanized =
+        lyrics.lines.any((l) => (l.romanizedText ?? '').isNotEmpty);
+    if (!alreadyRomanized && !_isRomanizingLyrics) {
+      _isRomanizingLyrics = true;
+      notifyListeners();
+
+      final targetVideoId = lyrics.videoId;
+      final romanized = await _lyricsService.romanizeLyrics(lyrics);
+      if (_currentSong?.videoId == targetVideoId) {
+        _currentLyrics = romanized;
+        final hasAny =
+            romanized.lines.any((l) => (l.romanizedText ?? '').isNotEmpty);
+        if (!hasAny) {
+          _showRomanization = false;
+        }
+      }
+      _isRomanizingLyrics = false;
       notifyListeners();
     }
   }
@@ -1443,6 +1510,7 @@ class PlayerProvider extends ChangeNotifier {
     _abLoopEnd = null;
     _activeLyricIndex = -1;
     _lyricsOffsetMs = 0;
+    _syncHomeWidget();
     notifyListeners();
 
     if (song.highResArtUrl.isNotEmpty) {
@@ -1471,12 +1539,20 @@ class PlayerProvider extends ChangeNotifier {
       );
       _audioHandler?.updateNowPlayingMediaItem(mediaItemTag);
 
+      final cachedHit = (offlineCopy != null && offlineCopy.localFilePath != null)
+          ? null
+          : await AudioCacheService.instance.getCachedTrack(song.videoId);
+      if (token != _playToken) return;
+
       if (offlineCopy != null && offlineCopy.localFilePath != null) {
         final isOfflineFlac =
             offlineCopy.localFilePath!.toLowerCase().endsWith('.flac');
         _activeAudioFormatBadge =
             isOfflineFlac ? 'Offline • FLAC Lossless' : 'Offline • Tinggi';
         await _audioPlayer.setFilePath(offlineCopy.localFilePath!);
+      } else if (cachedHit != null) {
+        _activeAudioFormatBadge = cachedHit.formatBadge;
+        await _audioPlayer.setFilePath(cachedHit.filePath);
       } else {
         if (_offlineModeEnabled) {
           _isLoadingTrack = false;
@@ -1511,6 +1587,12 @@ class PlayerProvider extends ChangeNotifier {
               resolvedStream.url,
               headers: resolvedStream.headers,
             ),
+          );
+          AudioCacheService.instance.cacheInBackground(
+            videoId: song.videoId,
+            uri: resolvedStream.url,
+            formatBadge: _activeAudioFormatBadge,
+            headers: resolvedStream.headers,
           );
         } catch (_) {
           // If Hi-Res 24-bit DASH fails to open, try 16-bit BTS FLAC first, then YT Music High!
@@ -1633,6 +1715,8 @@ class PlayerProvider extends ChangeNotifier {
     _isLoadingLyrics = true;
     _isTranslatingLyrics = false;
     _showTranslation = false;
+    _isRomanizingLyrics = false;
+    _showRomanization = false;
     _currentLyrics = null;
     notifyListeners();
 
@@ -2783,6 +2867,22 @@ class PlayerProvider extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('song_bookmarks_v3', jsonEncode(_songBookmarks));
     } catch (_) {}
+  }
+
+  void _syncHomeWidget() {
+    final s = _currentSong;
+    final offlineCopy =
+        s != null ? _libraryProvider.getDownloadedSong(s.videoId) : null;
+    unawaited(
+      HomeWidgetService.instance.sync(
+        title: s?.title ?? '',
+        artist: s?.artist ?? '',
+        artUrl: offlineCopy?.localArtPath ?? s?.highResArtUrl ?? '',
+        isPlaying: _audioPlayer.playing,
+        themeStyle: _themeProvider.widgetThemeStyleKey,
+        accentColor: _themeProvider.accentColor.value,
+      ),
+    );
   }
 
   Future<void> setBitPerfectDacEnabled(bool enabled) async {

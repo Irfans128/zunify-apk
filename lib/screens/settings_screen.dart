@@ -5,6 +5,7 @@ import '../app_version.dart';
 import '../providers/library_provider.dart';
 import '../providers/player_provider.dart';
 import '../providers/theme_provider.dart';
+import '../services/audio_cache_service.dart';
 import '../services/update_service.dart';
 import '../services/ytmusic_service.dart';
 import '../widgets/equalizer_sheet.dart';
@@ -146,23 +147,21 @@ class SettingsScreen extends StatelessWidget {
             ),
             const SizedBox(height: 16),
 
-            // 1. Compact Profile Card
-            LiquidGlassBox(
-              borderRadius: 22,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              tintOpacity: 0.08,
-              rimIntensity: 0.36,
+            // 1. Clean Profile Header Card
+            _settingsSurface(
+              theme: theme,
+              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 14),
               onTap: () =>
                   _showEditProfileDialog(context, library, theme, accent),
               child: Row(
                 children: [
                   Container(
-                    width: 44,
-                    height: 44,
+                    width: 48,
+                    height: 48,
                     decoration: isBrutal
                         ? BoxDecoration(
                             color: accent,
-                            borderRadius: BorderRadius.circular(11),
+                            borderRadius: BorderRadius.circular(12),
                             border: Border.all(
                               color: theme.brutalBorderColor,
                               width: 2.0,
@@ -170,10 +169,16 @@ class SettingsScreen extends StatelessWidget {
                           )
                         : BoxDecoration(
                             shape: BoxShape.circle,
-                            color: accent.withOpacity(0.22),
+                            color: (theme.isClassicIpod
+                                    ? const Color(0xFF2563EB)
+                                    : accent)
+                                .withOpacity(0.18),
                             border: Border.all(
-                              color: accent.withOpacity(0.55),
-                              width: 1.2,
+                              color: (theme.isClassicIpod
+                                      ? const Color(0xFF2563EB)
+                                      : accent)
+                                  .withOpacity(0.50),
+                              width: 1.3,
                             ),
                           ),
                     alignment: Alignment.center,
@@ -181,14 +186,18 @@ class SettingsScreen extends StatelessWidget {
                       library.profile.username.isNotEmpty
                           ? library.profile.username[0].toUpperCase()
                           : 'Z',
-                      style: TextStyle(
-                        color: isBrutal ? const Color(0xFF111111) : accent,
-                        fontSize: 19,
+                      style: GoogleFonts.plusJakartaSans(
+                        color: isBrutal
+                            ? const Color(0xFF111111)
+                            : (theme.isClassicIpod
+                                ? const Color(0xFF2563EB)
+                                : accent),
+                        fontSize: 20,
                         fontWeight: FontWeight.w900,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 13),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -197,229 +206,90 @@ class SettingsScreen extends StatelessWidget {
                           library.profile.username,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
+                          style: GoogleFonts.plusJakartaSans(
                             color: theme.textPrimary,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w800,
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: -0.3,
                           ),
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Ketuk untuk ubah nama',
-                          style: TextStyle(
-                            color: theme.textMuted,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Icon(
-                    Icons.edit_rounded,
-                    color: theme.accentText,
-                    size: 19,
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 18),
-
-            // 2. Prominent Entry to Dedicated Full-Screen "Studio Tema" (No cut-off horizontal strip!)
-            _sectionLabel('Tampilan & Tema', theme),
-            const SizedBox(height: 8),
-            LiquidGlassBox(
-              borderRadius: 20,
-              padding: const EdgeInsets.all(14),
-              tintColor: accent,
-              tintOpacity: isBrutal ? 0.16 : 0.10,
-              rimIntensity: 0.42,
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const ThemeStudioScreen()),
-                );
-              },
-              child: Row(
-                children: [
-                  Container(
-                    width: 46,
-                    height: 46,
-                    decoration: BoxDecoration(
-                      color: accent.withOpacity(isBrutal ? 0.90 : 0.20),
-                      borderRadius: BorderRadius.circular(13),
-                      border: isBrutal
-                          ? Border.all(color: theme.brutalBorderColor, width: 1.6)
-                          : null,
-                    ),
-                    child: Icon(
-                      theme.isClassicIpod
-                          ? Icons.radio_button_checked_rounded
-                          : (theme.isNeoBrutalism
-                              ? Icons.auto_awesome_mosaic_rounded
-                              : Icons.blur_on_rounded),
-                      color: isBrutal ? const Color(0xFF111111) : accent,
-                      size: 24,
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Text(
-                              'Studio Tema',
-                              style: GoogleFonts.plusJakartaSans(
-                                color: theme.textPrimary,
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: accent.withOpacity(0.18),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                theme.isClassicIpod
-                                    ? 'Classic iPod'
-                                    : (theme.isNeoBrutalism
-                                        ? 'Neo-Brutalism'
-                                        : 'Liquid Glass'),
-                                style: TextStyle(
-                                  color: theme.accentText,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          'Liquid Glass • Neo-Brutalism • Classic iPod & Warna',
+                          '${library.favorites.length} Disukai • ${library.playlists.length} Playlist',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: theme.textSecondary,
-                            fontSize: 11.8,
+                            color: theme.textMuted,
+                            fontSize: 11.6,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  Icon(
-                    Icons.arrow_forward_ios_rounded,
-                    color: theme.textMuted,
-                    size: 16,
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.subtleFill,
+                      borderRadius: BorderRadius.circular(99),
+                      border: Border.all(
+                        color: isBrutal
+                            ? theme.brutalBorderColor
+                            : theme.dividerColor,
+                        width: isBrutal ? 1.4 : 0.8,
+                      ),
+                    ),
+                    child: Text(
+                      'Ubah',
+                      style: TextStyle(
+                        color: theme.isClassicIpod
+                            ? const Color(0xFF2563EB)
+                            : theme.accentText,
+                        fontSize: 11.2,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 22),
 
-            // 3. Direct Audio Quality Selector (Rendah, Standar, Tinggi, Lossless FLAC)
-            _sectionLabel('Kualitas Audio', theme),
+            // 2. Group 1 — Tampilan & Personalisasi
+            _sectionLabel('Tampilan & Personalisasi', theme),
             const SizedBox(height: 8),
-            LiquidGlassBox(
-              borderRadius: 22,
-              padding: const EdgeInsets.all(14),
-              tintOpacity: 0.08,
-              rimIntensity: 0.36,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      _buildQualityOption(
-                        label: 'Rendah',
-                        sub: 'Hemat Data',
-                        selected: player.audioQualityTier == 'low',
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => player.setAudioQualityTier('low'),
-                      ),
-                      const SizedBox(width: 8),
-                      _buildQualityOption(
-                        label: 'Standar',
-                        sub: 'Seimbang',
-                        selected: player.audioQualityTier == 'standard',
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => player.setAudioQualityTier('standard'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      _buildQualityOption(
-                        label: 'Tinggi',
-                        sub: 'Jernih AAC',
-                        selected: player.audioQualityTier == 'high',
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => player.setAudioQualityTier('high'),
-                      ),
-                      const SizedBox(width: 8),
-                      _buildQualityOption(
-                        label: 'Lossless',
-                        sub: 'FLAC Hi-Fi',
-                        selected: player.audioQualityTier == 'lossless',
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => player.setAudioQualityTier('lossless'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Icon(
-                        player.audioQualityTier == 'lossless'
-                            ? Icons.high_quality_rounded
-                            : Icons.download_done_rounded,
-                        color: theme.accentText,
-                        size: 15,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          player.audioQualityTier == 'lossless'
-                              ? 'Streaming & unduh FLAC Lossless (otomatis fallback YT Music Tinggi jika tidak tersedia)'
-                              : 'Unduh lagu otomatis memakai Kualitas Tinggi',
-                          style: TextStyle(
-                            color: theme.textSecondary,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 18),
-
-            // 4. Clean Categorized Menu List
-            _sectionLabel('Menu', theme),
-            const SizedBox(height: 8),
-            LiquidGlassBox(
-              borderRadius: 22,
+            _settingsSurface(
+              theme: theme,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              tintOpacity: 0.08,
-              rimIntensity: 0.36,
               child: Column(
                 children: [
+                  _menuTile(
+                    icon: theme.isClassicIpod
+                        ? Icons.radio_button_checked_rounded
+                        : (theme.isNeoBrutalism
+                            ? Icons.auto_awesome_mosaic_rounded
+                            : Icons.blur_on_rounded),
+                    iconBg: const Color(0xFF6366F1),
+                    title: 'Studio Tema',
+                    valueText: theme.isClassicIpod
+                        ? 'Classic iPod'
+                        : (theme.isNeoBrutalism
+                            ? 'Neo-Brutalism'
+                            : 'Liquid Glass'),
+                    theme: theme,
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const ThemeStudioScreen(),
+                        ),
+                      );
+                    },
+                  ),
+                  _menuDivider(theme),
                   _menuTile(
                     icon: Icons.palette_rounded,
                     iconBg: const Color(0xFFEC4899),
@@ -434,7 +304,7 @@ class SettingsScreen extends StatelessWidget {
                   _menuTile(
                     icon: Icons.album_rounded,
                     iconBg: const Color(0xFF8B5CF6),
-                    title: 'Pemutar & Lirik',
+                    title: 'Pemutar, Lirik & Visual',
                     valueText: theme.playerCoverStyle == 'vinyl'
                         ? 'Vinyl'
                         : 'Sampul 3D',
@@ -443,17 +313,8 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   _menuDivider(theme),
                   _menuTile(
-                    icon: Icons.speed_rounded,
-                    iconBg: const Color(0xFF06B6D4),
-                    title: 'Animasi & Layar',
-                    valueText: '90/120Hz',
-                    theme: theme,
-                    onTap: () => _openDisplayAnimationMenuSheet(context),
-                  ),
-                  _menuDivider(theme),
-                  _menuTile(
                     icon: Icons.auto_awesome_rounded,
-                    iconBg: const Color(0xFFEC4899),
+                    iconBg: const Color(0xFFF43F5E),
                     title: 'Selera Musik & Algoritma',
                     valueText: library.hasTasteSeeds
                         ? '${library.tasteSeedArtists.length} Artis • ${library.tasteSeedSongs.length} Lagu'
@@ -471,13 +332,118 @@ class SettingsScreen extends StatelessWidget {
                       );
                     },
                   ),
-                  _menuDivider(theme),
+                ],
+              ),
+            ),
+            const SizedBox(height: 22),
+
+            // 3. Group 2 — Audio & Penyimpanan
+            _sectionLabel('Audio & Penyimpanan', theme),
+            const SizedBox(height: 8),
+            _settingsSurface(
+              theme: theme,
+              padding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        'Kualitas Streaming',
+                        style: GoogleFonts.plusJakartaSans(
+                          color: theme.textPrimary,
+                          fontSize: 13.4,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        player.audioQualityTier == 'lossless'
+                            ? 'FLAC Hi-Fi'
+                            : (player.audioQualityTier == 'high'
+                                ? 'AAC Tinggi'
+                                : (player.audioQualityTier == 'standard'
+                                    ? 'Standar'
+                                    : 'Hemat Data')),
+                        style: TextStyle(
+                          color: theme.isClassicIpod
+                              ? const Color(0xFF2563EB)
+                              : theme.accentText,
+                          fontSize: 11.4,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      _buildQualityOption(
+                        label: 'Rendah',
+                        sub: 'Hemat',
+                        selected: player.audioQualityTier == 'low',
+                        theme: theme,
+                        accent: theme.isClassicIpod
+                            ? const Color(0xFF2563EB)
+                            : accent,
+                        onTap: () => player.setAudioQualityTier('low'),
+                      ),
+                      const SizedBox(width: 7),
+                      _buildQualityOption(
+                        label: 'Standar',
+                        sub: '128k',
+                        selected: player.audioQualityTier == 'standard',
+                        theme: theme,
+                        accent: theme.isClassicIpod
+                            ? const Color(0xFF2563EB)
+                            : accent,
+                        onTap: () => player.setAudioQualityTier('standard'),
+                      ),
+                      const SizedBox(width: 7),
+                      _buildQualityOption(
+                        label: 'Tinggi',
+                        sub: 'AAC+',
+                        selected: player.audioQualityTier == 'high',
+                        theme: theme,
+                        accent: theme.isClassicIpod
+                            ? const Color(0xFF2563EB)
+                            : accent,
+                        onTap: () => player.setAudioQualityTier('high'),
+                      ),
+                      const SizedBox(width: 7),
+                      _buildQualityOption(
+                        label: 'Lossless',
+                        sub: 'FLAC',
+                        selected: player.audioQualityTier == 'lossless',
+                        theme: theme,
+                        accent: theme.isClassicIpod
+                            ? const Color(0xFF2563EB)
+                            : accent,
+                        onTap: () => player.setAudioQualityTier('lossless'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    player.audioQualityTier == 'lossless'
+                        ? 'Prioritas FLAC 16/24-bit (otomatis fallback YT Music Tinggi bila tidak tersedia).'
+                        : 'Unduhan offline otomatis menggunakan kualitas tinggi terbaik.',
+                    style: TextStyle(
+                      color: theme.textMuted,
+                      fontSize: 11.0,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Divider(height: 1, thickness: 0.7, color: theme.dividerColor),
                   _menuTile(
                     icon: Icons.tune_rounded,
                     iconBg: const Color(0xFF10B981),
                     title: 'Pemutaran & Audio Pro',
                     valueText: player.crossfadeSeconds == 0
-                        ? (player.skipSilenceEnabled ? 'Skip Silence' : 'Normal')
+                        ? (player.skipSilenceEnabled
+                            ? 'Skip Silence'
+                            : 'Normal')
                         : 'Automix ${player.crossfadeSeconds}s',
                     theme: theme,
                     onTap: () => _openPlaybackMenuSheet(context),
@@ -486,7 +452,7 @@ class SettingsScreen extends StatelessWidget {
                   _menuTile(
                     icon: Icons.equalizer_rounded,
                     iconBg: const Color(0xFFF59E0B),
-                    title: 'Equalizer',
+                    title: 'Equalizer DSP',
                     valueText: player.eqEnabled
                         ? player.selectedEqPresetName
                         : 'Off',
@@ -501,223 +467,67 @@ class SettingsScreen extends StatelessWidget {
                     },
                   ),
                   _menuDivider(theme),
-                  _menuTile(
-                    icon: Icons.qr_code_2_rounded,
-                    iconBg: const Color(0xFFF43F5E),
-                    title: 'Donasi QRIS',
-                    valueText: 'Dukung',
-                    theme: theme,
-                    onTap: () => showQrisDonationSheet(context),
+                  ValueListenableBuilder<AudioCacheStats>(
+                    valueListenable: AudioCacheService.instance.stats,
+                    builder: (_, cacheStats, __) {
+                      return _menuTile(
+                        icon: Icons.bolt_rounded,
+                        iconBg: const Color(0xFF0EA5E9),
+                        title: 'Smart Audio Cache',
+                        valueText: cacheStats.enabled
+                            ? '${cacheStats.formattedUsage} / ${cacheStats.maxMb} MB'
+                            : 'Mati',
+                        theme: theme,
+                        onTap: () => _openSmartCacheSheet(context),
+                      );
+                    },
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 22),
 
-            // 5. Merged APK Version & Check Update Card + Pure-Text Creator Watermark
-            _sectionLabel('Tentang Aplikasi', theme),
+            // 4. Group 3 — Aplikasi & Dukungan
+            _sectionLabel('Aplikasi & Dukungan', theme),
             const SizedBox(height: 8),
-            LiquidGlassBox(
-              borderRadius: 22,
-              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 14),
-              tintOpacity: 0.08,
-              rimIntensity: 0.36,
-              onTap: () => runManualUpdateCheck(context),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
+            _settingsSurface(
+              theme: theme,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: Column(
                 children: [
-                  Container(
-                    decoration: isBrutal
-                        ? BoxDecoration(
-                            borderRadius: BorderRadius.circular(11),
-                            border: Border.all(
-                              color: theme.brutalBorderColor,
-                              width: 1.9,
-                            ),
-                          )
-                        : null,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(isBrutal ? 9.1 : 14),
-                      child: Image.asset(
-                        'assets/images/zunify_logo.png',
-                        width: 44,
-                        height: 44,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-                      ),
-                    ),
+                  _menuTile(
+                    icon: Icons.widgets_rounded,
+                    iconBg: const Color(0xFF3B82F6),
+                    title: 'Widget Layar Utama',
+                    valueText: '3 Tema',
+                    theme: theme,
+                    onTap: () => _openWidgetGuideSheet(context),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          'Zunify',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: theme.textPrimary,
-                            fontSize: 16.5,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: -0.3,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Versi v$kAppVersion',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: theme.textSecondary,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
+                  _menuDivider(theme),
+                  _menuTile(
+                    icon: Icons.new_releases_rounded,
+                    iconBg: const Color(0xFF8B5CF6),
+                    title: 'Apa yang Baru di v$kAppVersion',
+                    valueText: 'Lihat',
+                    theme: theme,
+                    onTap: () => showWhatsNewV3Sheet(context),
                   ),
-                  const SizedBox(width: 10),
-                  Padding(
-                    padding: EdgeInsets.only(
-                      right: isBrutal ? 3 : 0,
-                      bottom: isBrutal ? 3 : 0,
-                    ),
-                    child: IosGlassPillButton(
-                      icon: Icons.refresh_rounded,
-                      label: 'Cek Update',
-                      height: 34,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      activeColor: accent,
-                      isActive: true,
-                      fontSize: 11.5,
-                      onTap: () => runManualUpdateCheck(context),
-                    ),
+                  _menuDivider(theme),
+                  _menuTile(
+                    icon: Icons.system_update_rounded,
+                    iconBg: const Color(0xFF14B8A6),
+                    title: 'Pembaruan Aplikasi',
+                    valueText: 'v$kAppVersion',
+                    theme: theme,
+                    onTap: () => runManualUpdateCheck(context),
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-            LiquidGlassBox(
-              borderRadius: 18,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-              tintColor: accent,
-              tintOpacity: isBrutal ? 0.14 : 0.08,
-              rimIntensity: 0.34,
-              onTap: () => showWhatsNewV3Sheet(context),
-              child: Row(
-                children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: accent.withOpacity(isBrutal ? 0.90 : 0.18),
-                      borderRadius: BorderRadius.circular(10),
-                      border: isBrutal
-                          ? Border.all(
-                              color: theme.brutalBorderColor,
-                              width: 1.5,
-                            )
-                          : null,
-                    ),
-                    child: Icon(
-                      Icons.auto_awesome_rounded,
-                      color: isBrutal ? const Color(0xFF111111) : accent,
-                      size: 18,
-                    ),
-                  ),
-                  const SizedBox(width: 11),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Apa yang Baru di v$kAppVersion',
-                          style: TextStyle(
-                            color: theme.textPrimary,
-                            fontSize: 13.8,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        const SizedBox(height: 1),
-                        Text(
-                          'Lihat ringkasan fitur & tema terbaru',
-                          style: TextStyle(
-                            color: theme.textSecondary,
-                            fontSize: 11.4,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    color: theme.textMuted,
-                    size: 20,
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-
-            // ZunifyG Companion App Card (Ultra-Lite Gaming Edition)
-            LiquidGlassBox(
-              borderRadius: 20,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              tintColor: const Color(0xFF00E676),
-              tintOpacity: isBrutal ? 0.14 : 0.08,
-              rimIntensity: 0.36,
-              child: Row(
-                children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF00E676).withOpacity(0.16),
-                      borderRadius: BorderRadius.circular(11),
-                    ),
-                    child: const Icon(
-                      Icons.bolt_rounded,
-                      color: Color(0xFF00E676),
-                      size: 24,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'ZunifyG • Ultra-Lite',
-                          style: TextStyle(
-                            color: theme.textPrimary,
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Versi super ringan khusus HP kentang & gaming',
-                          style: TextStyle(
-                            color: theme.textSecondary,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IosGlassPillButton(
-                    icon: Icons.download_rounded,
-                    label: 'Unduh',
-                    height: 33,
-                    padding: const EdgeInsets.symmetric(horizontal: 11),
-                    activeColor: const Color(0xFF00E676),
-                    isActive: true,
-                    fontSize: 11.5,
+                  _menuDivider(theme),
+                  _menuTile(
+                    icon: Icons.flash_on_rounded,
+                    iconBg: const Color(0xFF22C55E),
+                    title: 'ZunifyG • Ultra-Lite',
+                    valueText: 'Unduh',
+                    theme: theme,
                     onTap: () async {
                       final messenger = ScaffoldMessenger.of(context);
                       messenger.showSnackBar(
@@ -743,70 +553,59 @@ class SettingsScreen extends StatelessWidget {
                       await showUpdateSheet(context, info.asZunifyGDownload());
                     },
                   ),
+                  _menuDivider(theme),
+                  _menuTile(
+                    icon: Icons.qr_code_2_rounded,
+                    iconBg: const Color(0xFFF43F5E),
+                    title: 'Donasi QRIS',
+                    valueText: 'Dukung',
+                    theme: theme,
+                    onTap: () => showQrisDonationSheet(context),
+                  ),
                 ],
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 22),
 
-            // Pure-Text Creator Watermark (Visible, aesthetic, non-intrusive, zero external link shortcuts)
-            IgnorePointer(
-              child: LiquidGlassBox(
-                width: double.infinity,
-                borderRadius: 20,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-                tintColor: accent,
-                tintOpacity: isBrutal ? 0.12 : 0.07,
-                rimIntensity: 0.34,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Text(
-                      'Create by Fannz/Irfan',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: theme.textPrimary,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.1,
+            // Minimal Clean Creator Signature (Zero Box Clutter)
+            Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: Image.asset(
+                          'assets/images/zunify_logo.png',
+                          width: 20,
+                          height: 20,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                        ),
                       ),
+                      const SizedBox(width: 7),
+                      Text(
+                        'Zunify v$kAppVersion • Create by Fannz/Irfan',
+                        style: TextStyle(
+                          color: theme.textSecondary,
+                          fontSize: 12.2,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'WA (+6283122013652)  •  TikTok (@fannnamikaze_)',
+                    style: TextStyle(
+                      color: theme.textMuted,
+                      fontSize: 11.2,
+                      fontWeight: FontWeight.w600,
                     ),
-                    const SizedBox(height: 5),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 8,
-                      runSpacing: 3,
-                      children: [
-                        Text(
-                          'WA (+6283122013652)',
-                          style: TextStyle(
-                            color: theme.textSecondary,
-                            fontSize: 11.8,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        Text(
-                          '•',
-                          style: TextStyle(
-                            color: theme.textMuted,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        Text(
-                          'TikTok (@fannnamikaze_)',
-                          style: TextStyle(
-                            color: theme.textSecondary,
-                            fontSize: 11.8,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -850,23 +649,35 @@ class SettingsScreen extends StatelessWidget {
                       : null,
                 )
               : BoxDecoration(
-                  color: selected ? accent : Colors.white.withOpacity(0.06),
-                  borderRadius: BorderRadius.circular(14),
+                  color: selected
+                      ? accent
+                      : (theme.isClassicIpod
+                          ? const Color(0xFFE3E9F0)
+                          : Colors.white.withOpacity(0.06)),
+                  borderRadius: BorderRadius.circular(theme.isClassicIpod ? 11 : 14),
                   border: Border.all(
-                    color: selected ? accent : Colors.white12,
-                    width: 1.2,
+                    color: selected
+                        ? accent
+                        : (theme.isClassicIpod
+                            ? const Color(0xFFC3CCD6)
+                            : Colors.white12),
+                    width: 1.1,
                   ),
                 ),
           child: Column(
             children: [
               Text(
                 label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: selected
-                      ? const Color(0xFF111111)
+                      ? (accent.computeLuminance() > 0.45
+                          ? const Color(0xFF111111)
+                          : Colors.white)
                       : theme.textPrimary,
                   fontWeight: FontWeight.w800,
-                  fontSize: 13,
+                  fontSize: 12.2,
                 ),
               ),
               const SizedBox(height: 2),
@@ -876,10 +687,13 @@ class SettingsScreen extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: selected
-                      ? const Color(0xFF111111).withOpacity(0.74)
+                      ? (accent.computeLuminance() > 0.45
+                              ? const Color(0xFF111111)
+                              : Colors.white)
+                          .withOpacity(0.76)
                       : theme.textMuted,
                   fontWeight: FontWeight.w700,
-                  fontSize: 10,
+                  fontSize: 9.8,
                 ),
               ),
             ],
@@ -1154,28 +968,35 @@ class SettingsScreen extends StatelessWidget {
   void _openPlayerLyricsMenuSheet(BuildContext context) {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => Consumer<ThemeProvider>(
         builder: (context, theme, _) {
-          final accent = theme.accentColor;
+          final accent = theme.isClassicIpod
+              ? const Color(0xFF2563EB)
+              : theme.accentColor;
           return ZunifySheetContainer(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(context).size.height * 0.85,
+            ),
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
             child: SafeArea(
               top: false,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _sheetHandle(theme),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Pemutar & Lirik',
-                    style: TextStyle(
-                      color: theme.textPrimary,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _sheetHandle(theme),
+                    const SizedBox(height: 14),
+                    Text(
+                      'Pemutar, Lirik & Visual',
+                      style: TextStyle(
+                        color: theme.textPrimary,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
-                  ),
                   const SizedBox(height: 14),
                   _sheetSubLabel('Gaya Sampul', theme),
                   const SizedBox(height: 8),
@@ -1283,72 +1104,8 @@ class SettingsScreen extends StatelessWidget {
                       ),
                     ],
                   ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  void _openDisplayAnimationMenuSheet(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (_) => Consumer<ThemeProvider>(
-        builder: (context, theme, _) {
-          final accent = theme.accentColor;
-          final isBrutal = theme.isNeoBrutalism;
-          return ZunifySheetContainer(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
-            child: SafeArea(
-              top: false,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _sheetHandle(theme),
                   const SizedBox(height: 14),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Animasi & Layar',
-                        style: TextStyle(
-                          color: theme.textPrimary,
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isBrutal ? accent : accent.withOpacity(0.16),
-                          borderRadius: BorderRadius.circular(isBrutal ? 7 : 10),
-                          border: isBrutal
-                              ? Border.all(
-                                  color: theme.brutalBorderColor,
-                                  width: 1.5,
-                                )
-                              : null,
-                        ),
-                        child: Text(
-                          '90 / 120Hz Aktif',
-                          style: TextStyle(
-                            color: isBrutal ? const Color(0xFF111111) : accent,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  _sheetSubLabel('Kecepatan Gerakan Animasi', theme),
+                  _sheetSubLabel('Kecepatan Animasi', theme),
                   const SizedBox(height: 8),
                   Row(
                     children: [
@@ -1378,8 +1135,8 @@ class SettingsScreen extends StatelessWidget {
                       ),
                     ],
                   ),
-                  if (!theme.isNeoBrutalism) ...[
-                    const SizedBox(height: 16),
+                  if (!theme.isNeoBrutalism && !theme.isClassicIpod) ...[
+                    const SizedBox(height: 14),
                     _sheetSubLabel('Intensitas Blur Kaca', theme),
                     const SizedBox(height: 8),
                     Row(
@@ -1411,6 +1168,350 @@ class SettingsScreen extends StatelessWidget {
                       ],
                     ),
                   ],
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _settingsSurface({
+    required ThemeProvider theme,
+    required Widget child,
+    EdgeInsetsGeometry padding = const EdgeInsets.all(14),
+    VoidCallback? onTap,
+  }) {
+    if (theme.isClassicIpod) {
+      final box = Container(
+        padding: padding,
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFFF9FBFC), Color(0xFFEAEEF3)],
+          ),
+          borderRadius: BorderRadius.circular(15),
+          border: Border.all(color: const Color(0xFFC3CCD6), width: 1.0),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.045),
+              blurRadius: 6,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: child,
+      );
+      if (onTap != null) {
+        return IosSpringButton(borderRadius: 15, onTap: onTap, child: box);
+      }
+      return box;
+    }
+
+    return LiquidGlassBox(
+      borderRadius: theme.isNeoBrutalism ? 15 : 22,
+      padding: padding,
+      tintOpacity: 0.08,
+      rimIntensity: 0.36,
+      onTap: onTap,
+      child: child,
+    );
+  }
+
+  void _openSmartCacheSheet(BuildContext context) {
+    AudioCacheService.instance.init();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => Consumer<ThemeProvider>(
+        builder: (ctx, theme, __) {
+          final isBrutal = theme.isNeoBrutalism;
+          final isIpod = theme.isClassicIpod;
+          final accent = isIpod ? const Color(0xFF2563EB) : theme.accentColor;
+          final onAccent = accent.computeLuminance() > 0.45
+              ? const Color(0xFF111111)
+              : Colors.white;
+
+          return ZunifySheetContainer(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+            child: SafeArea(
+              top: false,
+              child: ValueListenableBuilder<AudioCacheStats>(
+                valueListenable: AudioCacheService.instance.stats,
+                builder: (_, cs, ___) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _sheetHandle(theme),
+                      const SizedBox(height: 14),
+                      Text(
+                        'Smart Audio Cache',
+                        style: GoogleFonts.plusJakartaSans(
+                          color: theme.textPrimary,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Simpan lagu yang baru diputar sementara agar putar ulang instan 0 detik dan lebih hemat kuota.',
+                        style: TextStyle(
+                          color: theme.textSecondary,
+                          fontSize: 12.2,
+                          height: 1.35,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: theme.subtleFill,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: isBrutal
+                                ? theme.brutalBorderColor
+                                : theme.dividerColor,
+                            width: isBrutal ? 1.8 : 0.9,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Text(
+                                  cs.formattedUsage,
+                                  style: GoogleFonts.plusJakartaSans(
+                                    color: theme.textPrimary,
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                                Text(
+                                  cs.enabled
+                                      ? '  /  ${cs.maxMb} MB'
+                                      : '  •  Nonaktif',
+                                  style: TextStyle(
+                                    color: theme.textMuted,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const Spacer(),
+                                Text(
+                                  '${cs.trackCount} lagu',
+                                  style: TextStyle(
+                                    color: accent,
+                                    fontSize: 12.2,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(99),
+                              child: LinearProgressIndicator(
+                                value: cs.fillRatio,
+                                minHeight: 7,
+                                backgroundColor:
+                                    theme.dividerColor.withOpacity(0.5),
+                                valueColor: AlwaysStoppedAnimation(accent),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      _sheetSubLabel('Batas Penyimpanan Cache', theme),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          for (final opt in const [
+                            (0, 'Mati'),
+                            (150, '150M'),
+                            (300, '300M'),
+                            (500, '500M'),
+                            (1024, '1GB'),
+                          ]) ...[
+                            _optionSegmentButton(
+                              label: opt.$2,
+                              selected: cs.maxMb == opt.$1,
+                              theme: theme,
+                              accent: accent,
+                              onTap: () =>
+                                  AudioCacheService.instance.setMaxMb(opt.$1),
+                            ),
+                            if (opt.$1 != 1024) const SizedBox(width: 6),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      IosSpringButton(
+                        borderRadius: isBrutal ? 12 : 16,
+                        onTap: cs.usedBytes > 0
+                            ? () async {
+                                await AudioCacheService.instance.clearAll();
+                                if (ctx.mounted) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(
+                                      backgroundColor: accent,
+                                      content: Text(
+                                        'Smart Audio Cache berhasil dibersihkan!',
+                                        style: TextStyle(
+                                          color: onAccent,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }
+                              }
+                            : null,
+                        child: Container(
+                          width: double.infinity,
+                          height: 44,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: cs.usedBytes > 0
+                                ? Colors.redAccent.withOpacity(0.16)
+                                : theme.subtleFill,
+                            borderRadius: BorderRadius.circular(
+                              isBrutal ? 12 : 16,
+                            ),
+                            border: Border.all(
+                              color: cs.usedBytes > 0
+                                  ? Colors.redAccent.withOpacity(0.55)
+                                  : theme.dividerColor,
+                            ),
+                          ),
+                          child: Text(
+                            cs.usedBytes > 0
+                                ? 'Bersihkan Semua Cache (${cs.formattedUsage})'
+                                : 'Cache Sudah Bersih',
+                            style: TextStyle(
+                              color: cs.usedBytes > 0
+                                  ? Colors.redAccent
+                                  : theme.textMuted,
+                              fontSize: 13.0,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _openWidgetGuideSheet(BuildContext context) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (_) => Consumer<ThemeProvider>(
+        builder: (ctx, theme, __) {
+          final accent = theme.isClassicIpod
+              ? const Color(0xFF2563EB)
+              : theme.accentColor;
+          final activeThemeLabel = theme.isClassicIpod
+              ? 'Classic iPod'
+              : (theme.isNeoBrutalism ? 'Neo-Brutalism' : 'Liquid Glass');
+          return ZunifySheetContainer(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _sheetHandle(theme),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Widget Layar Utama',
+                    style: GoogleFonts.plusJakartaSans(
+                      color: theme.textPrimary,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Zunify menyediakan widget pemutar musik di layar utama HP yang tampilannya otomatis mengikuti tema aktif ($activeThemeLabel).',
+                    style: TextStyle(
+                      color: theme.textSecondary,
+                      fontSize: 12.5,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(13),
+                    decoration: BoxDecoration(
+                      color: theme.subtleFill,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: theme.dividerColor),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Cara Memasang:',
+                          style: TextStyle(
+                            color: theme.textPrimary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '1. Tekan & tahan ruang kosong di layar utama HP.\n'
+                          '2. Pilih menu "Widget".\n'
+                          '3. Cari "Zunify" lalu seret ke layar utama.',
+                          style: TextStyle(
+                            color: theme.textSecondary,
+                            fontSize: 12.2,
+                            height: 1.45,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  IosSpringButton(
+                    borderRadius: 16,
+                    onTap: () => Navigator.pop(ctx),
+                    child: Container(
+                      width: double.infinity,
+                      height: 44,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Text(
+                        'Mengerti',
+                        style: TextStyle(
+                          color: accent.computeLuminance() > 0.45
+                              ? const Color(0xFF111111)
+                              : Colors.white,
+                          fontSize: 13.4,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
