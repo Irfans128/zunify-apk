@@ -6,11 +6,13 @@ import '../providers/library_provider.dart';
 import '../providers/player_provider.dart';
 import '../providers/theme_provider.dart';
 import '../services/update_service.dart';
+import '../services/ytmusic_service.dart';
 import '../widgets/equalizer_sheet.dart';
 import '../widgets/liquid_background_widget.dart';
 import '../widgets/qris_donation_sheet.dart';
 import '../widgets/update_sheet.dart';
 import '../widgets/whats_new_v3_sheet.dart';
+import 'taste_onboarding_screen.dart';
 import 'theme_studio_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
@@ -447,6 +449,27 @@ class SettingsScreen extends StatelessWidget {
                     valueText: '90/120Hz',
                     theme: theme,
                     onTap: () => _openDisplayAnimationMenuSheet(context),
+                  ),
+                  _menuDivider(theme),
+                  _menuTile(
+                    icon: Icons.auto_awesome_rounded,
+                    iconBg: const Color(0xFFEC4899),
+                    title: 'Selera Musik & Algoritma',
+                    valueText: library.hasTasteSeeds
+                        ? '${library.tasteSeedArtists.length} Artis • ${library.tasteSeedSongs.length} Lagu'
+                        : 'Atur',
+                    theme: theme,
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => TasteOnboardingScreen(
+                            ytMusicService: YTMusicService(),
+                            isEditingFromSettings: true,
+                          ),
+                        ),
+                      );
+                    },
                   ),
                   _menuDivider(theme),
                   _menuTile(

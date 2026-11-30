@@ -2289,6 +2289,7 @@ class PlayerProvider extends ChangeNotifier {
   ) {
     final seedArtist = _artistKey(seed.artist);
     final pool = <ZunifySong>[
+      ..._libraryProvider.tasteSeedSongs,
       ..._libraryProvider.favorites,
       ..._libraryProvider.recentlyPlayed.take(18),
     ];
@@ -2370,11 +2371,17 @@ class PlayerProvider extends ChangeNotifier {
         }
       });
 
-      final favVideoIds =
-          _libraryProvider.favorites.map((s) => s.videoId).toSet();
-      final favArtists = _libraryProvider.favorites
-          .map((s) => _artistKey(s.artist))
+      final favVideoIds = {
+        ..._libraryProvider.favorites.map((s) => s.videoId),
+        ..._libraryProvider.tasteSeedSongs.map((s) => s.videoId),
+      };
+      final tasteSeedArtistKeys = _libraryProvider.tasteSeedArtists
+          .map((a) => _artistKey(a.name))
           .toSet();
+      final favArtists = {
+        ..._libraryProvider.favorites.map((s) => _artistKey(s.artist)),
+        ...tasteSeedArtistKeys,
+      };
       final recentArtists = _libraryProvider.recentlyPlayed
           .take(25)
           .map((s) => _artistKey(s.artist))
@@ -2448,6 +2455,7 @@ class PlayerProvider extends ChangeNotifier {
             score += 4.5;
           }
           if (favArtists.contains(aKey)) score += 5.0;
+          if (tasteSeedArtistKeys.contains(aKey)) score += 3.5;
           if (recentArtists.contains(aKey)) score += 2.5;
           score -= (_artistSkipPenalty[aKey] ?? 0) * 6.5;
 

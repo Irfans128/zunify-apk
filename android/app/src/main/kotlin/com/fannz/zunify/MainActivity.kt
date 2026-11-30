@@ -13,9 +13,11 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
+import android.media.MediaRouter2
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -70,6 +72,8 @@ class MainActivity : AudioServiceFragmentActivity() {
     private var currentSessionId: Int = -1
     private val mainHandler = Handler(Looper.getMainLooper())
     private var methodChannel: MethodChannel? = null
+    private var audioOutputChannel: MethodChannel? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var lastPartialTranscript: String = ""
     private var pendingVoiceLang: String = "auto"
@@ -122,6 +126,11 @@ class MainActivity : AudioServiceFragmentActivity() {
 
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel = channel
+        audioOutputChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.fannz.zunify/audio_output"
+        )
+        registerAudioDeviceWatcher()
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "initAudioEffects" -> {
@@ -192,6 +201,27 @@ class MainActivity : AudioServiceFragmentActivity() {
                     val enabled = call.argument<Boolean>("enabled") ?: false
                     bitPerfectPreferred = enabled
                     result.success(applyBitPerfectUsbDac(enabled))
+                }
+                "getAudioOutputState" -> {
+                    result.success(queryAudioOutputState())
+                }
+                "setMediaVolume" -> {
+                    val vol = (call.argument<Double>("volume") ?: 0.5).coerceIn(0.0, 1.0)
+                    result.success(applyMediaVolume(vol))
+                }
+                "openSystemOutputSwitcher" -> {
+                    result.success(launchSystemMediaOutputSwitcher())
+                }
+                "openBluetoothSettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
                 }
                 "getNetworkType" -> {
                     result.success(detectNetworkType())
@@ -1142,7 +1172,312 @@ class MainActivity : AudioServiceFragmentActivity() {
         loudnessEnhancer = null
     }
 
+    private fun registerAudioDeviceWatcher() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            audioDeviceCallback?.let { am.unregisterAudioDeviceCallback(it) }
+            val cb = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    mainHandler.post {
+                        try {
+                            audioOutputChannel?.invokeMethod("onAudioDevicesChanged", queryAudioOutputState())
+                        } catch (_: Exception) {}
+                    }
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    mainHandler.post {
+                        try {
+                            audioOutputChannel?.invokeMethod("onAudioDevicesChanged", queryAudioOutputState())
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+            audioDeviceCallback = cb
+            am.registerAudioDeviceCallback(cb, mainHandler)
+        } catch (_: Exception) {}
+    }
+
+    private fun categorizeOutputType(type: Int): String {
+        return when (type) {
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "bluetooth"
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_AUX_LINE -> "wired"
+            AudioDeviceInfo.TYPE_USB_DEVICE,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_USB_ACCESSORY -> "usb"
+            else -> {
+                if (Build.VERSION.SDK_INT >= 31 &&
+                    (type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                     type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+                ) {
+                    "bluetooth"
+                } else {
+                    "other"
+                }
+            }
+        }
+    }
+
+    private fun isMediaRelevantOutput(type: Int): Boolean {
+        if (type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+            type == AudioDeviceInfo.TYPE_USB_HEADSET
+        ) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= 31 &&
+            (type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+             type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun friendlyDeviceName(dev: AudioDeviceInfo, category: String): String {
+        if (category == "speaker") return "Speaker Ponsel"
+        val raw = dev.productName?.toString()?.trim() ?: ""
+        val model = Build.MODEL?.trim() ?: ""
+        if (raw.isNotEmpty() && !raw.equals(model, ignoreCase = true) && raw.length <= 42) {
+            return raw
+        }
+        return when (category) {
+            "bluetooth" -> "TWS / Bluetooth"
+            "wired" -> "Headset Kabel"
+            "usb" -> "USB-C DAC / Audio"
+            else -> "Perangkat Audio"
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun queryAudioOutputState(): Map<String, Any> {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am == null) {
+            return mapOf(
+                "devices" to emptyList<Map<String, Any>>(),
+                "activeDeviceId" to -1,
+                "activeDeviceName" to "Speaker Ponsel",
+                "activeCategory" to "speaker",
+                "volume" to 0.5,
+                "currentVolume" to 7,
+                "maxVolume" to 15,
+            )
+        }
+
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVol)
+        val volRatio = curVol.toDouble() / maxVol.toDouble()
+
+        // 1. Determine ground-truth active media output device ID(s)
+        val activeIds = mutableSetOf<Int>()
+        var routerActiveCategory: String? = null
+        var routerActiveName: String? = null
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+                val routed = am.getAudioDevicesForAttributes(attrs)
+                for (d in routed) {
+                    activeIds.add(d.id)
+                }
+            } catch (_: Exception) {}
+        }
+
+        if (activeIds.isEmpty() && Build.VERSION.SDK_INT >= 30) {
+            try {
+                val router = MediaRouter2.getInstance(this)
+                val selected = router.systemController.selectedRoutes
+                val first = selected.firstOrNull()
+                if (first != null) {
+                    routerActiveName = first.name?.toString()?.trim()
+                    val rt = first.type
+                    routerActiveCategory = when (rt) {
+                        android.media.MediaRoute2Info.TYPE_BLUETOOTH_A2DP,
+                        26 /* TYPE_BLE_HEADSET */ -> "bluetooth"
+                        android.media.MediaRoute2Info.TYPE_WIRED_HEADSET,
+                        android.media.MediaRoute2Info.TYPE_WIRED_HEADPHONES -> "wired"
+                        android.media.MediaRoute2Info.TYPE_USB_DEVICE,
+                        android.media.MediaRoute2Info.TYPE_USB_HEADSET -> "usb"
+                        else -> "speaker"
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        // 2. Collect connected media-relevant output devices (deduped cleanly)
+        val rawDevices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val seenKeys = mutableSetOf<String>()
+        val resultList = mutableListOf<Map<String, Any>>()
+
+        var activeDeviceId = -1
+        var activeDeviceName = "Speaker Ponsel"
+        var activeCategory = "speaker"
+
+        // Sort so external devices (Bluetooth/USB/Wired) appear before Built-in Speaker
+        val sortedDevices = rawDevices
+            .filter { isMediaRelevantOutput(it.type) }
+            .sortedBy {
+                when (categorizeOutputType(it.type)) {
+                    "bluetooth" -> 0
+                    "usb" -> 1
+                    "wired" -> 2
+                    else -> 3
+                }
+            }
+
+        // Fallback priority detection if neither API 33 nor MediaRouter2 reported active
+        val fallbackActiveCat = when {
+            sortedDevices.any { categorizeOutputType(it.type) == "usb" } -> "usb"
+            sortedDevices.any { categorizeOutputType(it.type) == "wired" } -> "wired"
+            am.isBluetoothA2dpOn || sortedDevices.any { categorizeOutputType(it.type) == "bluetooth" } -> "bluetooth"
+            else -> "speaker"
+        }
+
+        for (dev in sortedDevices) {
+            val cat = categorizeOutputType(dev.type)
+            val name = friendlyDeviceName(dev, cat)
+            val dedupKey = "$cat:${name.lowercase()}"
+            if (!seenKeys.add(dedupKey)) continue
+
+            val isActive = when {
+                activeIds.isNotEmpty() -> activeIds.contains(dev.id)
+                routerActiveCategory != null -> cat == routerActiveCategory
+                else -> cat == fallbackActiveCat && activeDeviceId == -1
+            }
+
+            if (isActive && activeDeviceId == -1) {
+                activeDeviceId = dev.id
+                activeDeviceName = if (routerActiveName != null &&
+                    routerActiveName.isNotEmpty() &&
+                    cat == "bluetooth" &&
+                    name == "TWS / Bluetooth"
+                ) {
+                    routerActiveName
+                } else {
+                    name
+                }
+                activeCategory = cat
+            }
+
+            val maxRate = try {
+                dev.sampleRates?.maxOrNull() ?: 48000
+            } catch (_: Exception) {
+                48000
+            }
+
+            resultList.add(
+                mapOf(
+                    "id" to dev.id,
+                    "name" to name,
+                    "category" to cat,
+                    "isActive" to isActive,
+                    "maxSampleRate" to maxRate,
+                )
+            )
+        }
+
+        // Ensure Speaker Ponsel always exists in the list even on exotic ROMs
+        if (resultList.none { it["category"] == "speaker" }) {
+            val spkActive = activeDeviceId == -1
+            if (spkActive) {
+                activeDeviceName = "Speaker Ponsel"
+                activeCategory = "speaker"
+            }
+            resultList.add(
+                mapOf(
+                    "id" to 0,
+                    "name" to "Speaker Ponsel",
+                    "category" to "speaker",
+                    "isActive" to spkActive,
+                    "maxSampleRate" to 48000,
+                )
+            )
+        }
+
+        return mapOf(
+            "devices" to resultList,
+            "activeDeviceId" to activeDeviceId,
+            "activeDeviceName" to activeDeviceName,
+            "activeCategory" to activeCategory,
+            "volume" to volRatio,
+            "currentVolume" to curVol,
+            "maxVolume" to maxVol,
+        )
+    }
+
+    private fun applyMediaVolume(volumeRatio: Double): Map<String, Any> {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (am != null) {
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val target = Math.round(volumeRatio * maxVol).toInt().coerceIn(0, maxVol)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+            }
+        } catch (_: Exception) {}
+        return queryAudioOutputState()
+    }
+
+    private fun launchSystemMediaOutputSwitcher(): Boolean {
+        // Tier 1: Official Android 14+ (API 34+) MediaRouter2 System Output Switcher
+        // Exact native dialog used by Spotify & YouTube Music to route A2DP TWS <-> Phone Speaker!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                val router = MediaRouter2.getInstance(this)
+                if (router.showSystemOutputSwitcher()) {
+                    return true
+                }
+            } catch (_: Exception) {}
+        }
+
+        // Tier 2: Android 11-13 SystemUI Media Output Dialog
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val outputIntent = Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG").apply {
+                    setPackage("com.android.systemui")
+                    putExtra("package_name", packageName)
+                    putExtra("android.media.extra.PACKAGE_NAME", packageName)
+                }
+                sendBroadcast(outputIntent)
+                return true
+            } catch (_: Exception) {}
+        }
+
+        // Tier 3: Android 10+ System Volume/Output Panel fallback
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                startActivity(Intent(Settings.Panel.ACTION_VOLUME))
+                return true
+            } catch (_: Exception) {}
+        }
+
+        // Tier 4: Bluetooth Settings fallback
+        return try {
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     override fun onDestroy() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            audioDeviceCallback?.let { am?.unregisterAudioDeviceCallback(it) }
+        } catch (_: Exception) {}
+        audioDeviceCallback = null
+        audioOutputChannel = null
         destroySpeechRecognizer()
         methodChannel = null
         releaseEffects()

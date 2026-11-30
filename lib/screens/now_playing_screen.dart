@@ -11,6 +11,8 @@ import '../models/lyric_model.dart';
 import '../providers/library_provider.dart';
 import '../providers/player_provider.dart';
 import '../providers/theme_provider.dart';
+import '../services/audio_output_service.dart';
+import '../widgets/audio_output_sheet.dart';
 import '../widgets/equalizer_sheet.dart';
 import '../widgets/ipod_classic_player.dart';
 import '../widgets/liquid_background_widget.dart';
@@ -47,6 +49,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
   @override
   void initState() {
     super.initState();
+    AudioOutputService.instance.ensureInitialized();
     _startSmoothKaraokeClock();
   }
 
@@ -1481,7 +1484,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           child: SizedBox(
             height: 38,
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: isIpod ? 15 : 13),
+              padding: EdgeInsets.symmetric(horizontal: isIpod ? 13 : 11),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1567,6 +1570,22 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           ),
           Container(width: 0.8, height: 16, color: dividerCol),
         ],
+        // 0.5 Spotify-style Audio Output Switcher (TWS / Speaker HP / Headset / USB DAC)
+        ValueListenableBuilder<AudioOutputState>(
+          valueListenable: AudioOutputService.instance.state,
+          builder: (_, outState, __) {
+            final isExternal = outState.activeCategory != 'speaker';
+            return buildBarIcon(
+              icon: isExternal
+                  ? audioOutputCategoryIcon(outState.activeCategory)
+                  : Icons.speaker_group_rounded,
+              tooltip: 'Output: ${outState.activeDeviceName}',
+              isActive: isExternal,
+              onTap: () => showAudioOutputSheet(context),
+            );
+          },
+        ),
+        Container(width: 0.8, height: 16, color: dividerCol),
         // 1. Audio Tools (EQ, Tempo & Pitch, Sleep Timer)
         buildBarIcon(
           icon: Icons.tune_rounded,
@@ -1979,7 +1998,97 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           ],
                         ),
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 12),
+
+                      // 0) Live Audio Output Device Banner (Spotify-style TWS / Speaker HP Switcher)
+                      ValueListenableBuilder<AudioOutputState>(
+                        valueListenable: AudioOutputService.instance.state,
+                        builder: (_, outState, __) {
+                          final isExternal = outState.activeCategory != 'speaker';
+                          final liveTint = isIpod
+                              ? const Color(0xFF2563EB)
+                              : (isExternal
+                                  ? const Color(0xFF22C55E)
+                                  : activeTint);
+                          return IosSpringButton(
+                            borderRadius: isBrutal ? 14 : (isIpod ? 14 : 18),
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              showAudioOutputSheet(context);
+                            },
+                            child: sectionCard(
+                              highlighted: isExternal,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 13,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 32,
+                                    height: 32,
+                                    decoration: BoxDecoration(
+                                      color: liveTint.withOpacity(0.18),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Icon(
+                                      isExternal
+                                          ? audioOutputCategoryIcon(
+                                              outState.activeCategory,
+                                            )
+                                          : Icons.speaker_group_rounded,
+                                      color: liveTint,
+                                      size: 17,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Output Audio',
+                                          style: TextStyle(
+                                            color: theme.textMuted,
+                                            fontSize: 10.4,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        Text(
+                                          outState.activeDeviceName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: GoogleFonts.plusJakartaSans(
+                                            color: theme.textPrimary,
+                                            fontSize: 13.2,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Text(
+                                    'Pindah',
+                                    style: TextStyle(
+                                      color: liveTint,
+                                      fontSize: 11.6,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    color: liveTint,
+                                    size: 17,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 10),
 
                       // 1) 2x2 Quick Action Grid
                       Row(

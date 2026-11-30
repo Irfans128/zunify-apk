@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,8 @@ import '../services/ytmusic_service.dart';
 import '../widgets/liquid_background_widget.dart';
 import '../widgets/song_tile_widget.dart';
 import '../widgets/weekly_rapot_modal.dart';
+import 'artist_profile_screen.dart';
+import 'taste_onboarding_screen.dart';
 import 'theme_studio_screen.dart';
 
 /// Zunify v3.0.0 Editorial Music Magazine Home Screen.
@@ -44,15 +47,19 @@ class _HomeScreenState extends State<HomeScreen> {
   int _heroPage = 0;
 
   String _selectedMood = 'Semua';
+  List<ZunifySong> _personalizedSongs = [];
   List<ZunifySong> _moodSongs = [];
   List<ZunifySong> _trendingIndo = [];
   List<ZunifySong> _trendingGlobal = [];
   bool _isLoadingCharts = true;
+  int _loadedTasteVersion = -1;
 
   @override
   void initState() {
     super.initState();
-    _loadInitialHomeData();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _loadInitialHomeData();
+    });
   }
 
   @override
@@ -69,18 +76,83 @@ class _HomeScreenState extends State<HomeScreen> {
     return 'MALAM';
   }
 
+  /// Personalized Home Algorithm powered by user's selected Favorite Artists & Songs (+ listening history)
+  Future<List<ZunifySong>> _buildPersonalizedFeed(
+    LibraryProvider library,
+  ) async {
+    final artists = library.tasteSeedArtists;
+    final songs = library.tasteSeedSongs;
+    if (artists.isEmpty && songs.isEmpty) return const [];
+
+    final futures = <Future<List<ZunifySong>>>[];
+
+    // 1. Radio expansion from user's chosen favorite songs (YouTube Music acoustic/taste graph)
+    for (final seedSong in songs.take(2)) {
+      futures.add(
+        widget.ytMusicService
+            .getRadioRecommendations(
+              seedSong,
+              tunerMode: 'AUTOMIX_SETTING_FAMILIAR',
+            )
+            .catchError((_) => <ZunifySong>[]),
+      );
+    }
+
+    // 2. Signature & related tracks from user's chosen favorite artists
+    for (final artist in artists.take(3)) {
+      futures.add(
+        widget.ytMusicService
+            .searchSongs(artist.name, limit: 7)
+            .catchError((_) => <ZunifySong>[]),
+      );
+    }
+
+    final batches = await Future.wait(futures);
+    final seen = <String>{};
+    final result = <ZunifySong>[];
+
+    // Round-robin interleave batches so all artists & radio mixes stay balanced
+    int maxLen = 0;
+    for (final b in batches) {
+      if (b.length > maxLen) maxLen = b.length;
+    }
+    for (int i = 0; i < maxLen; i++) {
+      for (final b in batches) {
+        if (i < b.length) {
+          final item = b[i];
+          if (seen.add(item.videoId)) {
+            result.add(item);
+          }
+        }
+      }
+    }
+
+    // Ensure user's own favorite seed songs are represented cleanly if sparse
+    for (final s in songs) {
+      if (seen.add(s.videoId)) {
+        result.add(s);
+      }
+    }
+
+    return result.take(24).toList();
+  }
+
   Future<void> _loadInitialHomeData() async {
-    setState(() => _isLoadingCharts = true);
+    final library = context.read<LibraryProvider>();
+    _loadedTasteVersion = library.tasteVersion;
+    if (mounted) setState(() => _isLoadingCharts = true);
     final results = await Future.wait([
+      _buildPersonalizedFeed(library),
       widget.ytMusicService.getSongsByMood(_selectedMood),
       widget.ytMusicService.getTrendingIndonesia(),
       widget.ytMusicService.getTrendingGlobal(),
     ]);
     if (!mounted) return;
     setState(() {
-      _moodSongs = results[0];
-      _trendingIndo = results[1];
-      _trendingGlobal = results[2];
+      _personalizedSongs = results[0];
+      _moodSongs = results[1];
+      _trendingIndo = results[2];
+      _trendingGlobal = results[3];
       _isLoadingCharts = false;
     });
   }
@@ -141,7 +213,21 @@ class _HomeScreenState extends State<HomeScreen> {
           library.recentlyPlayed,
         );
       }
-      if (_moodSongs.isNotEmpty) {
+      if (_personalizedSongs.isNotEmpty) {
+        final topPick = _personalizedSongs.first;
+        addItem(
+          topPick,
+          'KHUSUS UNTUKMU • ${topPick.artist.toUpperCase()}',
+          _personalizedSongs,
+        );
+        if (_personalizedSongs.length > 3) {
+          addItem(
+            _personalizedSongs[3],
+            'MIX SELERA KAMU',
+            _personalizedSongs,
+          );
+        }
+      } else if (_moodSongs.isNotEmpty) {
         addItem(_moodSongs.first, 'PILIHAN EDITOR', _moodSongs);
       }
       if (_trendingIndo.isNotEmpty) {
@@ -168,14 +254,30 @@ class _HomeScreenState extends State<HomeScreen> {
     final isIpod = theme.isClassicIpod;
     final isAllTab = _selectedMood == 'Semua';
 
+    // Auto-refresh Home algorithm immediately after user updates favorite artists/songs
+    if (_loadedTasteVersion != -1 &&
+        _loadedTasteVersion != library.tasteVersion) {
+      _loadedTasteVersion = library.tasteVersion;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_loadInitialHomeData());
+      });
+    }
+
     final heroItems = _buildHeroItems(
       player: player,
       library: library,
       isAllTab: isAllTab,
     );
 
+    final primaryGallerySongs =
+        _personalizedSongs.isNotEmpty ? _personalizedSongs : _moodSongs;
     final curatedList = isAllTab
-        ? [..._trendingIndo.take(4), ..._trendingGlobal.take(3)]
+        ? (_personalizedSongs.length > 8
+            ? [
+                ..._personalizedSongs.skip(6).take(6),
+                ..._trendingIndo.take(4),
+              ]
+            : [..._trendingIndo.take(4), ..._trendingGlobal.take(3)])
         : _moodSongs;
 
     return Scaffold(
@@ -374,21 +476,203 @@ class _HomeScreenState extends State<HomeScreen> {
                   const SizedBox(height: 26),
                 ],
 
+                // 3.5 Personalized Favorite Artists Row (when user picked Taste Artists)
+                if (isAllTab && library.tasteSeedArtists.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Artis Pilihanmu',
+                                style: GoogleFonts.plusJakartaSans(
+                                  color: theme.textPrimary,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: -0.4,
+                                ),
+                              ),
+                              Text(
+                                'Tap artis untuk jelajahi lagu & albumnya',
+                                style: TextStyle(
+                                  color: theme.textMuted,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IosSpringButton(
+                          borderRadius: 99,
+                          onTap: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => TasteOnboardingScreen(
+                                  ytMusicService: widget.ytMusicService,
+                                  isEditingFromSettings: true,
+                                ),
+                              ),
+                            );
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: theme.subtleFill,
+                              borderRadius: BorderRadius.circular(99),
+                              border: Border.all(
+                                color: isBrutal
+                                    ? theme.brutalBorderColor
+                                    : theme.dividerColor,
+                                width: isBrutal ? 1.4 : 0.8,
+                              ),
+                            ),
+                            child: Text(
+                              'Ubah',
+                              style: TextStyle(
+                                color: theme.accentText,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    height: 98,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      itemCount: library.tasteSeedArtists.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 14),
+                      itemBuilder: (_, idx) {
+                        final artist = library.tasteSeedArtists[idx];
+                        final initials = artist.name
+                            .trim()
+                            .split(RegExp(r'\s+'))
+                            .take(2)
+                            .map((w) => w.isNotEmpty ? w[0].toUpperCase() : '')
+                            .join();
+                        return GestureDetector(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => ArtistProfileScreen(
+                                  artistName: artist.name,
+                                  browseId: artist.browseId,
+                                ),
+                              ),
+                            );
+                          },
+                          child: SizedBox(
+                            width: 72,
+                            child: Column(
+                              children: [
+                                Container(
+                                  width: 66,
+                                  height: 66,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: isBrutal
+                                          ? theme.brutalBorderColor
+                                          : accent.withOpacity(0.45),
+                                      width: isBrutal ? 2.0 : 1.4,
+                                    ),
+                                  ),
+                                  child: ClipOval(
+                                    child: artist.thumbnailUrl.isNotEmpty
+                                        ? CachedNetworkImage(
+                                            imageUrl: artist.thumbnailUrl,
+                                            width: 66,
+                                            height: 66,
+                                            memCacheWidth: 160,
+                                            fit: BoxFit.cover,
+                                            errorWidget: (_, __, ___) =>
+                                                Container(
+                                              color: accent.withOpacity(0.22),
+                                              alignment: Alignment.center,
+                                              child: Text(
+                                                initials,
+                                                style: TextStyle(
+                                                  color: theme.textPrimary,
+                                                  fontWeight: FontWeight.w900,
+                                                  fontSize: 18,
+                                                ),
+                                              ),
+                                            ),
+                                          )
+                                        : Container(
+                                            color: accent.withOpacity(0.22),
+                                            alignment: Alignment.center,
+                                            child: Text(
+                                              initials,
+                                              style: TextStyle(
+                                                color: theme.textPrimary,
+                                                fontWeight: FontWeight.w900,
+                                                fontSize: 18,
+                                              ),
+                                            ),
+                                          ),
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  artist.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.center,
+                                  style: GoogleFonts.plusJakartaSans(
+                                    color: theme.textPrimary,
+                                    fontSize: 11.4,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                ],
+
                 // 4. Clean Spacious Horizontal Cover Gallery (For 'Semua' tab)
                 if (isAllTab) ...[
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 20),
                     child: _editorialSectionHeader(
-                      title: 'Pilihan Hari Ini',
-                      subtitle: 'Kurasi musik sesuai selera',
+                      title: _personalizedSongs.isNotEmpty
+                          ? 'Racikan Untukmu'
+                          : 'Pilihan Hari Ini',
+                      subtitle: _personalizedSongs.isNotEmpty &&
+                              library.tasteSeedArtists.isNotEmpty
+                          ? 'Diracik dari ${library.tasteSeedArtists.take(2).map((a) => a.name).join(', ')} & selera kamu'
+                          : 'Kurasi musik sesuai selera',
                       theme: theme,
                       accent: accent,
-                      onPlayAll: _moodSongs.isEmpty
+                      onPlayAll: primaryGallerySongs.isEmpty
                           ? null
                           : () => player.playSong(
-                                _moodSongs.first,
-                                customQueue: _moodSongs,
-                                contextName: 'Pilihan Hari Ini',
+                                primaryGallerySongs.first,
+                                customQueue: primaryGallerySongs,
+                                contextName: _personalizedSongs.isNotEmpty
+                                    ? 'Racikan Untukmu'
+                                    : 'Pilihan Hari Ini',
                               ),
                     ),
                   ),
@@ -409,10 +693,10 @@ class _HomeScreenState extends State<HomeScreen> {
                         scrollDirection: Axis.horizontal,
                         physics: const BouncingScrollPhysics(),
                         padding: const EdgeInsets.symmetric(horizontal: 20),
-                        itemCount: _moodSongs.take(10).length,
+                        itemCount: primaryGallerySongs.take(12).length,
                         separatorBuilder: (_, __) => const SizedBox(width: 14),
                         itemBuilder: (_, idx) => _buildMinimalAlbumCard(
-                          _moodSongs[idx],
+                          primaryGallerySongs[idx],
                           player,
                           theme,
                           accent,
@@ -430,10 +714,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     children: [
                       _editorialSectionHeader(
                         title: isAllTab
-                            ? 'Sedang Ramai'
+                            ? (_personalizedSongs.length > 8
+                                ? 'Lagu Senada Untukmu'
+                                : 'Sedang Ramai')
                             : 'Daftar $_selectedMood',
                         subtitle: isAllTab
-                            ? 'Lagu paling banyak diputar sekarang'
+                            ? (_personalizedSongs.length > 8
+                                ? 'Rekomendasi dari lagu favoritmu & hits hari ini'
+                                : 'Lagu paling banyak diputar sekarang')
                             : 'Langsung putar tanpa jeda',
                         theme: theme,
                         accent: accent,

@@ -7,6 +7,30 @@ import '../models/user_profile_model.dart';
 import '../services/download_service.dart';
 import '../services/playlist_importer_service.dart';
 
+class TasteArtistSeed {
+  final String name;
+  final String thumbnailUrl;
+  final String? browseId;
+
+  const TasteArtistSeed({
+    required this.name,
+    this.thumbnailUrl = '',
+    this.browseId,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'name': name,
+        'thumbnailUrl': thumbnailUrl,
+        'browseId': browseId,
+      };
+
+  factory TasteArtistSeed.fromMap(Map<String, dynamic> m) => TasteArtistSeed(
+        name: (m['name'] ?? '').toString(),
+        thumbnailUrl: (m['thumbnailUrl'] ?? '').toString(),
+        browseId: m['browseId']?.toString(),
+      );
+}
+
 class LibraryProvider extends ChangeNotifier {
   final DownloadService _downloadService;
   final PlaylistImporterService _importerService;
@@ -16,7 +40,11 @@ class LibraryProvider extends ChangeNotifier {
     bioTagline: 'Zunify Music',
   );
   bool _hasCompletedOnboarding = false;
+  bool _hasCompletedTasteSetup = false;
+  int _tasteVersion = 0;
 
+  List<TasteArtistSeed> _tasteSeedArtists = [];
+  List<ZunifySong> _tasteSeedSongs = [];
   List<ZunifySong> _favorites = [];
   List<ZunifySong> _downloadedSongs = [];
   List<ZunifySong> _recentlyPlayed = [];
@@ -30,6 +58,13 @@ class LibraryProvider extends ChangeNotifier {
 
   LocalUserProfile get profile => _profile;
   bool get hasCompletedOnboarding => _hasCompletedOnboarding;
+  bool get hasCompletedTasteSetup => _hasCompletedTasteSetup;
+  int get tasteVersion => _tasteVersion;
+  List<TasteArtistSeed> get tasteSeedArtists =>
+      List.unmodifiable(_tasteSeedArtists);
+  List<ZunifySong> get tasteSeedSongs => List.unmodifiable(_tasteSeedSongs);
+  bool get hasTasteSeeds =>
+      _tasteSeedArtists.isNotEmpty || _tasteSeedSongs.isNotEmpty;
   List<ZunifySong> get favorites => List.unmodifiable(_favorites);
   List<ZunifySong> get downloadedSongs => List.unmodifiable(_downloadedSongs);
   List<ZunifySong> get recentlyPlayed => List.unmodifiable(_recentlyPlayed);
@@ -48,6 +83,34 @@ class LibraryProvider extends ChangeNotifier {
   Future<void> loadLibrary() async {
     final prefs = await SharedPreferences.getInstance();
     _hasCompletedOnboarding = prefs.getBool('onboarding_completed') ?? false;
+    _hasCompletedTasteSetup = prefs.getBool('taste_setup_completed_v3') ?? false;
+
+    final rawTasteArtists = prefs.getStringList('taste_seed_artists_v3') ?? [];
+    _tasteSeedArtists = rawTasteArtists
+        .map((s) {
+          try {
+            return TasteArtistSeed.fromMap(
+              jsonDecode(s) as Map<String, dynamic>,
+            );
+          } catch (_) {
+            return null;
+          }
+        })
+        .whereType<TasteArtistSeed>()
+        .where((a) => a.name.trim().isNotEmpty)
+        .toList();
+
+    final rawTasteSongs = prefs.getStringList('taste_seed_songs_v3') ?? [];
+    _tasteSeedSongs = rawTasteSongs
+        .map((s) {
+          try {
+            return ZunifySong.fromMap(jsonDecode(s) as Map<String, dynamic>);
+          } catch (_) {
+            return null;
+          }
+        })
+        .whereType<ZunifySong>()
+        .toList();
 
     final rawProfile = prefs.getString('local_user_profile');
     if (rawProfile != null) {
@@ -86,6 +149,34 @@ class LibraryProvider extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('onboarding_completed', true);
     await prefs.setString('local_user_profile', jsonEncode(_profile.toJson()));
+  }
+
+  Future<void> saveTastePreferences({
+    required List<TasteArtistSeed> artists,
+    required List<ZunifySong> songs,
+  }) async {
+    _tasteSeedArtists = List.from(artists);
+    _tasteSeedSongs = List.from(songs);
+    _hasCompletedTasteSetup = true;
+    _tasteVersion++;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('taste_setup_completed_v3', true);
+    await prefs.setStringList(
+      'taste_seed_artists_v3',
+      _tasteSeedArtists.map((e) => jsonEncode(e.toMap())).toList(),
+    );
+    await prefs.setStringList(
+      'taste_seed_songs_v3',
+      _tasteSeedSongs.map((e) => jsonEncode(e.toMap())).toList(),
+    );
+  }
+
+  Future<void> markTasteSetupSkipped() async {
+    _hasCompletedTasteSetup = true;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('taste_setup_completed_v3', true);
   }
 
   Future<void> updateUserProfile({

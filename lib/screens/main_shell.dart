@@ -21,6 +21,7 @@ import 'now_playing_screen.dart';
 import 'onboarding_screen.dart';
 import 'search_screen.dart';
 import 'settings_screen.dart';
+import 'taste_onboarding_screen.dart';
 
 class MainShell extends StatefulWidget {
   final YTMusicService ytMusicService;
@@ -51,7 +52,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   Future<void> _checkMissingPermissions() async {
     await Future.delayed(const Duration(milliseconds: 650));
     if (!mounted) return;
-    if (!context.read<LibraryProvider>().hasCompletedOnboarding) return;
+    final lib = context.read<LibraryProvider>();
+    if (!lib.hasCompletedOnboarding || !lib.hasCompletedTasteSetup) return;
     await AppPermissionsManager.checkAndPromptIfMissing(context);
   }
 
@@ -71,7 +73,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   Future<void> _checkBackgroundUpdate() async {
     await Future.delayed(const Duration(milliseconds: 1800));
     if (!mounted) return;
-    if (!context.read<LibraryProvider>().hasCompletedOnboarding) return;
+    final lib = context.read<LibraryProvider>();
+    if (!lib.hasCompletedOnboarding || !lib.hasCompletedTasteSetup) return;
     await showZidnyBirthdayIfFirstOpen(context);
     if (!mounted) return;
     await showWhatsNewV3IfNeeded(context);
@@ -115,6 +118,12 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     );
     if (!hasCompletedOnboarding) {
       return const OnboardingScreen();
+    }
+    final hasCompletedTasteSetup = context.select<LibraryProvider, bool>(
+      (l) => l.hasCompletedTasteSetup,
+    );
+    if (!hasCompletedTasteSetup) {
+      return TasteOnboardingScreen(ytMusicService: widget.ytMusicService);
     }
 
     if (!_checkedInitialMainStartup) {
