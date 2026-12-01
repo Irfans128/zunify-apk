@@ -1136,8 +1136,8 @@ class MainActivity : AudioServiceFragmentActivity() {
         try {
             val b = stereoBalance.coerceIn(-1.0f, 1.0f)
             if (kotlin.math.abs(b) < 0.015f) {
-                dp.setInputGainbyChannelIndex(0, 0.0f)
-                dp.setInputGainbyChannelIndex(1, 0.0f)
+                dp.setInputGainbyChannel(0, 0.0f)
+                dp.setInputGainbyChannel(1, 0.0f)
                 dp.enabled = false
             } else {
                 val leftDb = if (b > 0f) {
@@ -1148,8 +1148,8 @@ class MainActivity : AudioServiceFragmentActivity() {
                     if (b <= -0.98f) -60.0f
                     else (20.0 * kotlin.math.log10((1.0 + b).coerceAtLeast(0.01))).toFloat()
                 } else 0.0f
-                dp.setInputGainbyChannelIndex(0, leftDb)
-                dp.setInputGainbyChannelIndex(1, rightDb)
+                dp.setInputGainbyChannel(0, leftDb)
+                dp.setInputGainbyChannel(1, rightDb)
                 dp.enabled = true
             }
         } catch (_: Exception) {}
