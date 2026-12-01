@@ -458,6 +458,7 @@ class SettingsScreen extends StatelessWidget {
                         : 'Off',
                     theme: theme,
                     onTap: () {
+                      player.refreshSystemMonoAudio();
                       showModalBottomSheet(
                         context: context,
                         isScrollControlled: true,

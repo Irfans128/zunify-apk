@@ -45,27 +45,50 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
   Timer? _resumeAutoScrollTimer;
   Timer? _smoothKaraokeTimer;
   final ValueNotifier<int> _smoothPosMs = ValueNotifier<int>(0);
+  PlayerProvider? _playerRef;
+  bool? _lastSyncedLyricsVisible;
 
   @override
   void initState() {
     super.initState();
     AudioOutputService.instance.ensureInitialized();
-    _startSmoothKaraokeClock();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _playerRef = context.read<PlayerProvider>();
+  }
+
+  void _syncLyricsClockState() {
+    _playerRef?.setLyricsUiVisible(_showLyricsView);
+    if (_showLyricsView) {
+      if (_smoothKaraokeTimer == null) {
+        _startSmoothKaraokeClock();
+      }
+    } else {
+      _smoothKaraokeTimer?.cancel();
+      _smoothKaraokeTimer = null;
+    }
   }
 
   void _startSmoothKaraokeClock() {
     _smoothKaraokeTimer?.cancel();
     _smoothKaraokeTimer = Timer.periodic(
-      const Duration(milliseconds: 40),
+      const Duration(milliseconds: 45),
       (_) {
-        if (!mounted || !_showLyricsView) return;
+        if (!mounted || !_showLyricsView) {
+          _smoothKaraokeTimer?.cancel();
+          _smoothKaraokeTimer = null;
+          return;
+        }
         final player = context.read<PlayerProvider>();
         final song = player.currentSong;
         if (song == null) return;
 
         final ms =
             player.audioPlayer.position.inMilliseconds + player.lyricsOffsetMs;
-        if ((ms - _smoothPosMs.value).abs() >= 36) {
+        if ((ms - _smoothPosMs.value).abs() >= 40) {
           _smoothPosMs.value = ms;
         }
 
@@ -89,6 +112,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
   @override
   void dispose() {
+    _playerRef?.setLyricsUiVisible(false);
     _resumeAutoScrollTimer?.cancel();
     _smoothKaraokeTimer?.cancel();
     _smoothPosMs.dispose();
@@ -189,6 +213,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     final library = context.watch<LibraryProvider>();
     final theme = context.watch<ThemeProvider>();
     final song = player.currentSong;
+
+    if (_lastSyncedLyricsVisible != _showLyricsView) {
+      _lastSyncedLyricsVisible = _showLyricsView;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncLyricsClockState();
+      });
+    }
 
     if (song == null) {
       return const Scaffold(body: SizedBox.shrink());
@@ -2115,6 +2146,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                 : 'Mati',
                             active: p.eqEnabled,
                             onTap: () {
+                              p.refreshSystemMonoAudio();
                               Navigator.pop(ctx);
                               showModalBottomSheet(
                                 context: context,

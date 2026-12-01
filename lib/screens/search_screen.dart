@@ -410,10 +410,12 @@ class _SearchScreenState extends State<SearchScreen> {
   final FocusNode _searchFocusNode = FocusNode();
 
   List<ZunifySong> _results = [];
+  Map<String, String> _lyricSnippetsByVideoId = {};
   ZunifyArtistSummary? _matchedArtist;
   List<String> _suggestions = [];
   List<String> _searchHistory = [];
 
+  bool _lyricSearchMode = false;
   bool _isSearching = false;
   bool _showingSuggestions = false;
   Timer? _debounceTimer;
@@ -483,7 +485,16 @@ class _SearchScreenState extends State<SearchScreen> {
         _suggestions = [];
         _showingSuggestions = false;
         _results = [];
+        _lyricSnippetsByVideoId = {};
         _matchedArtist = null;
+      });
+      return;
+    }
+
+    if (_lyricSearchMode) {
+      setState(() {
+        _showingSuggestions = false;
+        _suggestions = [];
       });
       return;
     }
@@ -521,7 +532,30 @@ class _SearchScreenState extends State<SearchScreen> {
     setState(() {
       _isSearching = true;
       _showingSuggestions = false;
+      _lyricSnippetsByVideoId = {};
     });
+
+    if (_lyricSearchMode) {
+      final lyricHits =
+          await widget.ytMusicService.searchSongsByLyrics(clean);
+      if (!mounted) return;
+      final snippets = <String, String>{};
+      final songs = <ZunifySong>[];
+      for (final hit in lyricHits) {
+        songs.add(hit.song);
+        if (hit.matchedSnippet != null && hit.matchedSnippet!.isNotEmpty) {
+          snippets[hit.song.videoId] = hit.matchedSnippet!;
+        }
+      }
+      setState(() {
+        _results = songs;
+        _lyricSnippetsByVideoId = snippets;
+        _matchedArtist = null;
+        _isSearching = false;
+        _showingSuggestions = false;
+      });
+      return;
+    }
 
     final res = await widget.ytMusicService.searchSongs(
       clean,
@@ -1103,8 +1137,14 @@ class _SearchScreenState extends State<SearchScreen> {
                   children: [
                     const SizedBox(width: 15),
                     Icon(
-                      Icons.search_rounded,
-                      color: theme.textMuted,
+                      _lyricSearchMode
+                          ? Icons.lyrics_rounded
+                          : Icons.search_rounded,
+                      color: _lyricSearchMode
+                          ? (theme.isClassicIpod
+                              ? const Color(0xFF2563EB)
+                              : theme.accentText)
+                          : theme.textMuted,
                       size: 20,
                     ),
                     const SizedBox(width: 10),
@@ -1123,7 +1163,9 @@ class _SearchScreenState extends State<SearchScreen> {
                         onSubmitted: (val) => _performSearch(val),
                         decoration: InputDecoration(
                           isDense: true,
-                          hintText: 'Lagu, artis, atau lirik...',
+                          hintText: _lyricSearchMode
+                              ? 'Ketik potongan lirik yang terngiang...'
+                              : 'Lagu, artis, atau album...',
                           hintStyle: TextStyle(
                             color: theme.textMuted,
                             fontSize: 14,
@@ -1144,6 +1186,7 @@ class _SearchScreenState extends State<SearchScreen> {
                           _searchController.clear();
                           setState(() {
                             _results = [];
+                            _lyricSnippetsByVideoId = {};
                             _matchedArtist = null;
                             _suggestions = [];
                             _showingSuggestions = false;
@@ -1196,7 +1239,60 @@ class _SearchScreenState extends State<SearchScreen> {
                   ],
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 10),
+
+              // Compact Search Mode Switcher: "Lagu & Artis" vs "Cari via Lirik"
+              Row(
+                children: [
+                  IosGlassPillButton(
+                    icon: Icons.music_note_rounded,
+                    label: 'Lagu & Artis',
+                    height: 31,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    activeColor: theme.isClassicIpod
+                        ? const Color(0xFF2563EB)
+                        : accent,
+                    isActive: !_lyricSearchMode,
+                    fontSize: 11.4,
+                    onTap: () {
+                      if (!_lyricSearchMode) return;
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _lyricSearchMode = false;
+                        _lyricSnippetsByVideoId = {};
+                      });
+                      if (_searchController.text.trim().isNotEmpty) {
+                        _performSearch(_searchController.text);
+                      }
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  IosGlassPillButton(
+                    icon: Icons.lyrics_rounded,
+                    label: 'Cari via Lirik',
+                    height: 31,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    activeColor: theme.isClassicIpod
+                        ? const Color(0xFF2563EB)
+                        : accent,
+                    isActive: _lyricSearchMode,
+                    fontSize: 11.4,
+                    onTap: () {
+                      if (_lyricSearchMode) return;
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _lyricSearchMode = true;
+                        _showingSuggestions = false;
+                        _suggestions = [];
+                      });
+                      if (_searchController.text.trim().isNotEmpty) {
+                        _performSearch(_searchController.text);
+                      }
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
 
               // Results, Live Autocomplete Suggestions, or Browse Categories
               Expanded(
@@ -1451,10 +1547,73 @@ class _SearchScreenState extends State<SearchScreen> {
 
         final songIdx = hasArtistCard ? idx - 1 : idx;
         final item = _results[songIdx];
-        return ZunifySongTile(
-          song: item,
-          queueContext: const [],
-          contextName: 'Radio ${item.title}',
+        final snippet = _lyricSnippetsByVideoId[item.videoId];
+        if (snippet == null) {
+          return ZunifySongTile(
+            song: item,
+            queueContext: const [],
+            contextName: 'Radio ${item.title}',
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ZunifySongTile(
+              song: item,
+              queueContext: const [],
+              contextName: 'Radio ${item.title}',
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(62, 0, 12, 8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: (theme.isClassicIpod
+                          ? const Color(0xFF2563EB)
+                          : accent)
+                      .withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: (theme.isClassicIpod
+                            ? const Color(0xFF2563EB)
+                            : accent)
+                        .withOpacity(0.32),
+                    width: 0.8,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.format_quote_rounded,
+                      size: 13,
+                      color: theme.isClassicIpod
+                          ? const Color(0xFF2563EB)
+                          : theme.accentText,
+                    ),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        '“$snippet”',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: theme.textSecondary,
+                          fontSize: 11.2,
+                          fontWeight: FontWeight.w700,
+                          fontStyle: FontStyle.italic,
+                          height: 1.25,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         );
       },
     );

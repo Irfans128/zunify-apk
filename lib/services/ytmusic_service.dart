@@ -1716,6 +1716,149 @@ class YTMusicService {
     return url;
   }
 
+  /// Lyric-to-Song Search: finds songs from a remembered lyric snippet via
+  /// LRCLIB full-lyrics index + YouTube Music lyric-indexed search in parallel.
+  Future<List<LyricSearchResult>> searchSongsByLyrics(
+    String lyricSnippet,
+  ) async {
+    final clean = lyricSnippet.trim();
+    if (clean.isEmpty) return const [];
+
+    final tokens = clean
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\u3040-\u9FFF\uAC00-\uD7AF\s]'), ' ')
+        .split(RegExp(r'\s+'))
+        .where((w) => w.length >= 2)
+        .toList();
+
+    Future<List<({String title, String artist, String snippet})>>
+        queryLrclib() async {
+      try {
+        final uri = Uri.parse('https://lrclib.net/api/search')
+            .replace(queryParameters: {'q': clean});
+        final res = await _http
+            .get(uri, headers: const {'User-Agent': 'Zunify/3.0'})
+            .timeout(const Duration(seconds: 4));
+        if (res.statusCode != 200) return const [];
+        final raw = jsonDecode(utf8.decode(res.bodyBytes));
+        if (raw is! List) return const [];
+
+        final hits = <({String title, String artist, String snippet})>[];
+        final seenKey = <String>{};
+        for (final item in raw.take(14)) {
+          if (item is! Map) continue;
+          final t = (item['trackName'] ?? '').toString().trim();
+          final a = (item['artistName'] ?? '').toString().trim();
+          if (t.isEmpty || a.isEmpty) continue;
+          final key = '${a.toLowerCase()}|${t.toLowerCase()}';
+          if (!seenKey.add(key)) continue;
+
+          final plain = (item['plainLyrics'] ?? '').toString();
+          final synced = (item['syncedLyrics'] ?? '')
+              .toString()
+              .replaceAll(RegExp(r'\[\d+:\d+(?:\.\d+)?\]'), '');
+          final body = plain.isNotEmpty ? plain : synced;
+          final excerpt = _extractBestLyricExcerpt(body, clean, tokens);
+          if (excerpt != null) {
+            hits.add((title: t, artist: a, snippet: excerpt));
+          }
+          if (hits.length >= 4) break;
+        }
+        return hits;
+      } catch (_) {
+        return const [];
+      }
+    }
+
+    final parallel = await Future.wait([
+      queryLrclib(),
+      searchSongs('$clean lirik', limit: 14).catchError((_) => <ZunifySong>[]),
+      searchSongs(clean, limit: 10).catchError((_) => <ZunifySong>[]),
+    ]);
+
+    final lrcHits =
+        parallel[0] as List<({String title, String artist, String snippet})>;
+    final ytmLyricSongs = parallel[1] as List<ZunifySong>;
+    final ytmDirectSongs = parallel[2] as List<ZunifySong>;
+
+    final results = <LyricSearchResult>[];
+    final seenIds = <String>{};
+
+    // Resolve LRCLIB lyric-verified tracks onto playable YouTube Music songs in parallel
+    if (lrcHits.isNotEmpty) {
+      final resolvedBatches = await Future.wait(
+        lrcHits.map(
+          (h) => searchSongs('${h.artist} ${h.title}', limit: 2)
+              .catchError((_) => <ZunifySong>[]),
+        ),
+      );
+      for (int i = 0; i < lrcHits.length; i++) {
+        final batch = resolvedBatches[i];
+        if (batch.isNotEmpty && seenIds.add(batch.first.videoId)) {
+          results.add(
+            LyricSearchResult(
+              song: batch.first,
+              matchedSnippet: lrcHits[i].snippet,
+            ),
+          );
+        }
+      }
+    }
+
+    for (final s in [...ytmLyricSongs, ...ytmDirectSongs]) {
+      if (seenIds.add(s.videoId)) {
+        results.add(LyricSearchResult(song: s));
+      }
+      if (results.length >= 22) break;
+    }
+
+    return results;
+  }
+
+  String? _extractBestLyricExcerpt(
+    String lyricsBody,
+    String query,
+    List<String> tokens,
+  ) {
+    if (lyricsBody.trim().isEmpty) return null;
+    final lines = lyricsBody
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.length >= 4)
+        .toList();
+    if (lines.isEmpty) return null;
+
+    final lowerQ = query.toLowerCase();
+    int bestIdx = -1;
+    int bestScore = 0;
+
+    for (int i = 0; i < lines.length; i++) {
+      final lower = lines[i].toLowerCase();
+      if (lower.contains(lowerQ)) {
+        bestIdx = i;
+        bestScore = 999;
+        break;
+      }
+      int score = 0;
+      for (final tok in tokens) {
+        if (lower.contains(tok)) score++;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx < 0 || (tokens.length >= 2 && bestScore < 2)) {
+      return null;
+    }
+    final line1 = lines[bestIdx];
+    if (bestIdx + 1 < lines.length && line1.length < 36) {
+      return '$line1 / ${lines[bestIdx + 1]}';
+    }
+    return line1;
+  }
+
   int _parseDurationText(String text) {
     final cleaned = text.trim().replaceAll('.', ':');
     final parts = cleaned.split(':');
@@ -1790,5 +1933,15 @@ class ZunifyAlbumDetail {
   const ZunifyAlbumDetail({
     required this.summary,
     required this.tracks,
+  });
+}
+
+class LyricSearchResult {
+  final ZunifySong song;
+  final String? matchedSnippet;
+
+  const LyricSearchResult({
+    required this.song,
+    this.matchedSnippet,
   });
 }

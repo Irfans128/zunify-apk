@@ -247,7 +247,11 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final library = context.watch<LibraryProvider>();
-    final player = context.watch<PlayerProvider>();
+    // Subscribe ONLY to track ID & offline mode so HomeScreen never rebuilds on lyric/timer/audio ticks!
+    context.select<PlayerProvider, (String?, bool)>(
+      (p) => (p.currentSong?.videoId, p.offlineModeEnabled),
+    );
+    final player = context.read<PlayerProvider>();
     final theme = context.watch<ThemeProvider>();
     final accent = theme.accentColor;
     final isBrutal = theme.isNeoBrutalism;

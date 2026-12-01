@@ -191,6 +191,51 @@ class EqualizerService {
     };
   }
 
+  static const List<(int, String)> reverbPresets = [
+    (0, 'Mati'),
+    (1, 'Kamar'),
+    (2, 'Studio'),
+    (3, 'Ruang Luas'),
+    (4, 'Konser Hall'),
+    (5, 'Gedung Megah'),
+    (6, 'Plate Studio'),
+  ];
+
+  Timer? _balanceTimer;
+
+  Future<void> setReverbPreset(int presetCode) async {
+    try {
+      await _channel.invokeMethod('setReverbPreset', {
+        'preset': presetCode.clamp(0, 6),
+      });
+    } catch (_) {}
+  }
+
+  Future<void> setStereoBalance(double balance) async {
+    _balanceTimer?.cancel();
+    _balanceTimer = Timer(const Duration(milliseconds: 22), () async {
+      try {
+        await _channel.invokeMethod('setStereoBalance', {
+          'balance': balance.clamp(-1.0, 1.0),
+        });
+      } catch (_) {}
+    });
+  }
+
+  Future<bool> getSystemMonoAudio() async {
+    try {
+      return (await _channel.invokeMethod<bool>('getSystemMonoAudio')) == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> openMonoAudioSettings() async {
+    try {
+      await _channel.invokeMethod('openMonoAudioSettings');
+    } catch (_) {}
+  }
+
   /// Toggles Android 14+ `AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT` on connected USB DAC
   Future<Map<String, dynamic>> setBitPerfectUsbDac(bool enabled) async {
     try {

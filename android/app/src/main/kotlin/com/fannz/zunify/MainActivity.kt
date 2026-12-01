@@ -24,8 +24,10 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.audiofx.BassBoost
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.PresetReverb
 import android.media.audiofx.Virtualizer
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -66,8 +68,12 @@ class MainActivity : AudioServiceFragmentActivity() {
     private var bassBoost: BassBoost? = null
     private var virtualizer: Virtualizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var presetReverb: PresetReverb? = null
+    private var dynamicsProcessing: DynamicsProcessing? = null
     private var loudnessEnabled: Boolean = false
     private var loudnessGainMb: Int = 350
+    private var reverbPresetCode: Int = 0
+    private var stereoBalance: Float = 0.0f // -1.0 (Left) .. 0.0 (Center) .. +1.0 (Right)
     private var bitPerfectPreferred: Boolean = false
     private var currentSessionId: Int = -1
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -164,6 +170,37 @@ class MainActivity : AudioServiceFragmentActivity() {
                         result.success(true)
                     } catch (e: Exception) {
                         result.error("LOUDNESS_ERR", e.message, null)
+                    }
+                }
+                "setReverbPreset" -> {
+                    val preset = (call.argument<Int>("preset") ?: 0).coerceIn(0, 6)
+                    reverbPresetCode = preset
+                    applyReverbSettings()
+                    result.success(true)
+                }
+                "setStereoBalance" -> {
+                    val bal = (call.argument<Double>("balance") ?: 0.0).toFloat().coerceIn(-1.0f, 1.0f)
+                    stereoBalance = bal
+                    applyStereoBalanceSettings()
+                    result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                }
+                "getSystemMonoAudio" -> {
+                    val isMono = try {
+                        Settings.System.getInt(contentResolver, "master_mono", 0) == 1
+                    } catch (_: Exception) {
+                        false
+                    }
+                    result.success(isMono)
+                }
+                "openMonoAudioSettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
                     }
                 }
                 "getUsbDacStatus" -> {
@@ -1040,11 +1077,39 @@ class MainActivity : AudioServiceFragmentActivity() {
             } catch (_: Exception) {
                 loudnessEnhancer = null
             }
+            try {
+                presetReverb = try {
+                    PresetReverb(0, sessionId)
+                } catch (_: Exception) {
+                    PresetReverb(0, 0)
+                }
+                applyReverbSettings()
+            } catch (_: Exception) {
+                presetReverb = null
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    val dpConfig = DynamicsProcessing.Config.Builder(
+                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                        2,
+                        false, 0,
+                        false, 0,
+                        false, 0,
+                        false
+                    ).build()
+                    dynamicsProcessing = DynamicsProcessing(0, sessionId, dpConfig)
+                    applyStereoBalanceSettings()
+                } catch (_: Exception) {
+                    dynamicsProcessing = null
+                }
+            }
         } else {
             equalizer?.enabled = enabled
             bassBoost?.enabled = enabled
             virtualizer?.enabled = enabled
             applyLoudnessSettings()
+            applyReverbSettings()
+            applyStereoBalanceSettings()
         }
     }
 
@@ -1053,6 +1118,40 @@ class MainActivity : AudioServiceFragmentActivity() {
         try {
             le.setTargetGain(if (loudnessEnabled) loudnessGainMb else 0)
             le.enabled = loudnessEnabled
+        } catch (_: Exception) {}
+    }
+
+    private fun applyReverbSettings() {
+        val rv = presetReverb ?: return
+        try {
+            val code = reverbPresetCode.coerceIn(0, 6)
+            rv.preset = code.toShort()
+            rv.enabled = code > 0
+        } catch (_: Exception) {}
+    }
+
+    private fun applyStereoBalanceSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        val dp = dynamicsProcessing ?: return
+        try {
+            val b = stereoBalance.coerceIn(-1.0f, 1.0f)
+            if (kotlin.math.abs(b) < 0.015f) {
+                dp.setInputGainbyChannelIndex(0, 0.0f)
+                dp.setInputGainbyChannelIndex(1, 0.0f)
+                dp.enabled = false
+            } else {
+                val leftDb = if (b > 0f) {
+                    if (b >= 0.98f) -60.0f
+                    else (20.0 * kotlin.math.log10((1.0 - b).coerceAtLeast(0.01))).toFloat()
+                } else 0.0f
+                val rightDb = if (b < 0f) {
+                    if (b <= -0.98f) -60.0f
+                    else (20.0 * kotlin.math.log10((1.0 + b).coerceAtLeast(0.01))).toFloat()
+                } else 0.0f
+                dp.setInputGainbyChannelIndex(0, leftDb)
+                dp.setInputGainbyChannelIndex(1, rightDb)
+                dp.enabled = true
+            }
         } catch (_: Exception) {}
     }
 
@@ -1160,11 +1259,17 @@ class MainActivity : AudioServiceFragmentActivity() {
             bassBoost?.release()
             virtualizer?.release()
             loudnessEnhancer?.release()
+            presetReverb?.release()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                dynamicsProcessing?.release()
+            }
         } catch (_: Exception) {}
         equalizer = null
         bassBoost = null
         virtualizer = null
         loudnessEnhancer = null
+        presetReverb = null
+        dynamicsProcessing = null
     }
 
     private fun registerAudioDeviceWatcher() {

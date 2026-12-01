@@ -32,17 +32,28 @@ class ZunifySongTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final player = context.watch<PlayerProvider>();
-    final library = context.watch<LibraryProvider>();
+    final playSlice = context.select<PlayerProvider, (bool, bool)>((p) {
+      final cur = p.currentSong?.videoId == song.videoId;
+      return (cur, cur && p.isPlaying);
+    });
+    final libSlice = context.select<LibraryProvider, (bool, bool, double?)>(
+      (l) => (
+        l.isFavorite(song.videoId),
+        l.isDownloaded(song.videoId),
+        l.activeDownloadProgress[song.videoId],
+      ),
+    );
     final theme = context.watch<ThemeProvider>();
     final accent = theme.accentColor;
     final isBrutal = theme.isNeoBrutalism;
     final isIpod = theme.isClassicIpod;
 
-    final isCurrent = player.currentSong?.videoId == song.videoId;
-    final isFav = library.isFavorite(song.videoId);
-    final isDownloaded = library.isDownloaded(song.videoId);
-    final downloadProgress = library.activeDownloadProgress[song.videoId];
+    // Check remaining references safely via context.read inside callbacks
+    final isCurrent = playSlice.$1;
+    final isPlayingCurrent = playSlice.$2;
+    final isFav = libSlice.$1;
+    final isDownloaded = libSlice.$2;
+    final downloadProgress = libSlice.$3;
 
     // Clean, de-cluttered row styling across all 3 themes (Zero stacked box noise!)
     final BoxDecoration rowDecoration;
@@ -103,7 +114,7 @@ class ZunifySongTile extends StatelessWidget {
         scaleDown: 0.97,
         borderRadius: isBrutal ? 13 : (isIpod ? 10 : 14),
         onTap: onTapOverride ??
-            () => player.playSong(
+            () => context.read<PlayerProvider>().playSong(
                   song,
                   customQueue: queueContext,
                   contextName: contextName,
@@ -181,7 +192,7 @@ class ZunifySongTile extends StatelessWidget {
                       children: [
                         if (isCurrent) ...[
                           MiniAudioSpectrumBars(
-                            isPlaying: player.isPlaying,
+                            isPlaying: isPlayingCurrent,
                             color: isIpod
                                 ? Colors.white
                                 : (isBrutal

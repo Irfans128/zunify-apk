@@ -18,13 +18,20 @@ class EqualizerSheet extends StatelessWidget {
     final activePreset = EqualizerService.presets
         .where((p) => p.name == player.selectedEqPresetName)
         .firstOrNull;
+    final effectiveAccent =
+        theme.isClassicIpod ? const Color(0xFF2563EB) : accent;
 
-    return ZunifySheetContainer(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          child: Column(
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.86,
+      ),
+      child: ZunifySheetContainer(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            physics: const BouncingScrollPhysics(),
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -275,9 +282,202 @@ class EqualizerSheet extends StatelessWidget {
                 accent: secondary,
                 onChanged: (v) => player.updateVirtualizer(v),
               ),
+              const SizedBox(height: 10),
+              Divider(height: 1, thickness: 0.7, color: theme.dividerColor),
+              const SizedBox(height: 14),
+
+              // Soundstage / Reverb Ruangan (Hardware Android PresetReverb)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Soundstage & Reverb Ruangan',
+                    style: TextStyle(
+                      color: theme.textPrimary,
+                      fontSize: 13.2,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  Text(
+                    player.reverbPresetLabel,
+                    style: TextStyle(
+                      color: player.reverbPreset > 0
+                          ? effectiveAccent
+                          : theme.textMuted,
+                      fontSize: 11.8,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 9),
+              SizedBox(
+                height: 34,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  itemCount: EqualizerService.reverbPresets.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 7),
+                  itemBuilder: (_, idx) {
+                    final item = EqualizerService.reverbPresets[idx];
+                    final selected = player.reverbPreset == item.$1;
+                    return IosGlassPillButton(
+                      label: item.$2,
+                      height: 32,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      activeColor: effectiveAccent,
+                      isActive: selected,
+                      fontSize: 11.5,
+                      onTap: () => player.setReverbPreset(item.$1),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 16),
+
+              // Balance Kiri-Kanan (L / R) — True Per-Channel DynamicsProcessing DSP
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Balance Kiri – Kanan (L / R)',
+                    style: TextStyle(
+                      color: theme.textPrimary,
+                      fontSize: 13.2,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () => player.setStereoBalance(0.0),
+                    child: Text(
+                      player.stereoBalance.abs() < 0.04
+                          ? 'Seimbang'
+                          : (player.stereoBalance < 0
+                              ? 'Kiri ${(player.stereoBalance.abs() * 100).round()}% • Reset'
+                              : 'Kanan ${(player.stereoBalance * 100).round()}% • Reset'),
+                      style: TextStyle(
+                        color: player.stereoBalance.abs() < 0.04
+                            ? theme.textMuted
+                            : effectiveAccent,
+                        fontSize: 11.6,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  Text(
+                    'L',
+                    style: TextStyle(
+                      color: player.stereoBalance < -0.04
+                          ? effectiveAccent
+                          : theme.textMuted,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  Expanded(
+                    child: SliderTheme(
+                      data: SliderThemeData(
+                        activeTrackColor: effectiveAccent,
+                        inactiveTrackColor: theme.dividerColor,
+                        thumbColor: theme.textPrimary,
+                        overlayColor: effectiveAccent.withOpacity(0.16),
+                        trackHeight: 4,
+                        thumbShape: const RoundSliderThumbShape(
+                          enabledThumbRadius: 7,
+                        ),
+                      ),
+                      child: Slider(
+                        value: player.stereoBalance.clamp(-1.0, 1.0),
+                        min: -1.0,
+                        max: 1.0,
+                        onChanged: (v) => player.setStereoBalance(v),
+                      ),
+                    ),
+                  ),
+                  Text(
+                    'R',
+                    style: TextStyle(
+                      color: player.stereoBalance > 0.04
+                          ? effectiveAccent
+                          : theme.textMuted,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+
+              // Mono Audio (Hardware System Downmix Access)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 13,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: theme.subtleFill,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: theme.isNeoBrutalism
+                        ? theme.brutalBorderColor
+                        : theme.dividerColor,
+                    width: theme.isNeoBrutalism ? 1.6 : 0.9,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.hearing_rounded,
+                      color: player.systemMonoAudio
+                          ? effectiveAccent
+                          : theme.textSecondary,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Audio Mono (Gabung L + R)',
+                            style: TextStyle(
+                              color: theme.textPrimary,
+                              fontSize: 12.6,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            'Cocok saat pakai TWS sebelah saja',
+                            style: TextStyle(
+                              color: theme.textMuted,
+                              fontSize: 10.8,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IosGlassPillButton(
+                      label: player.systemMonoAudio ? 'Aktif' : 'Atur',
+                      height: 30,
+                      padding: const EdgeInsets.symmetric(horizontal: 11),
+                      activeColor: effectiveAccent,
+                      isActive: player.systemMonoAudio,
+                      fontSize: 11,
+                      onTap: () => player.openSystemMonoAudioSettings(),
+                    ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
+      ),
       ),
     );
   }

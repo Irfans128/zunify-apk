@@ -112,10 +112,13 @@ class PlayerProvider extends ChangeNotifier {
   bool _isDualDeckOverlapping = false;
   Timer? _dualDeckOverlapTimer;
 
-  // Pro Audiophile Controls (Skip Silence, Loudness Norm, Hi-Res 24-bit, USB DAC Bit-Perfect)
+  // Pro Audiophile Controls (Skip Silence, Loudness Norm, Hi-Res 24-bit, USB DAC Bit-Perfect, Reverb, Stereo Balance)
   bool _skipSilenceEnabled = false;
   bool _loudnessNormEnabled = false;
   int _loudnessGainMb = 350; // 250 = Lembut, 350 = Seimbang, 550 = Kuat
+  int _reverbPreset = 0; // 0..6 (PresetReverb)
+  double _stereoBalance = 0.0; // -1.0 (Left) .. 0.0 (Center) .. +1.0 (Right)
+  bool _systemMonoAudio = false;
   bool _hiRes24BitEnabled = true;
   bool _bitPerfectDacEnabled = false;
   Map<String, dynamic> _usbDacStatus = const {
@@ -161,6 +164,7 @@ class PlayerProvider extends ChangeNotifier {
   bool _isRomanizingLyrics = false;
   int _lyricsOffsetMs = 0; // User adjustable offset (-5000 .. +5000)
   Timer? _lyricsTicker;
+  bool _isLyricsUiVisible = false;
 
   /// Lines light up slightly before they are sung (like Spotify / Apple Music)
   /// so the scroll settles right as the first word starts.
@@ -264,6 +268,15 @@ class PlayerProvider extends ChangeNotifier {
   bool get skipSilenceEnabled => _skipSilenceEnabled;
   bool get loudnessNormEnabled => _loudnessNormEnabled;
   int get loudnessGainMb => _loudnessGainMb;
+  int get reverbPreset => _reverbPreset;
+  double get stereoBalance => _stereoBalance;
+  bool get systemMonoAudio => _systemMonoAudio;
+  String get reverbPresetLabel {
+    for (final item in EqualizerService.reverbPresets) {
+      if (item.$1 == _reverbPreset) return item.$2;
+    }
+    return 'Mati';
+  }
   bool get hiRes24BitEnabled => _hiRes24BitEnabled;
   bool get bitPerfectDacEnabled => _bitPerfectDacEnabled;
   Map<String, dynamic> get usbDacStatus => _usbDacStatus;
@@ -375,6 +388,9 @@ class PlayerProvider extends ChangeNotifier {
     _skipSilenceEnabled = prefs.getBool('skip_silence_enabled_v3') ?? false;
     _loudnessNormEnabled = prefs.getBool('loudness_norm_enabled_v3') ?? false;
     _loudnessGainMb = prefs.getInt('loudness_gain_mb_v3') ?? 350;
+    _reverbPreset = (prefs.getInt('reverb_preset_v3') ?? 0).clamp(0, 6);
+    _stereoBalance =
+        (prefs.getDouble('stereo_balance_v3') ?? 0.0).clamp(-1.0, 1.0);
     _hiRes24BitEnabled = prefs.getBool('hires_24bit_enabled_v3') ?? true;
     _bitPerfectDacEnabled =
         prefs.getBool('bit_perfect_dac_enabled_v3') ?? false;
@@ -527,13 +543,17 @@ class PlayerProvider extends ChangeNotifier {
           enabled: _loudnessNormEnabled,
           gainMb: _loudnessGainMb,
         );
+        await _equalizerService.setReverbPreset(_reverbPreset);
+        await _equalizerService.setStereoBalance(_stereoBalance);
       }
     });
 
-    // Coarse position updates (precise lyric sync runs on its own ticker) + A-B Loop + Dual-Deck Automix + Doze-safe Sleep Timer check
+    // Coarse position updates (precise lyric sync runs ONLY when lyrics UI is visible!) + A-B Loop + Dual-Deck Automix + Doze-safe Sleep Timer check
     deck.positionStream.listen((pos) {
       if (!identical(deck, _audioPlayer)) return;
-      _updateActiveLyricLine(pos);
+      if (_isLyricsUiVisible) {
+        _updateActiveLyricLine(pos);
+      }
       _handleAbLoopTick(pos);
       _handleCrossfadeTick(pos);
       _checkSleepTimerDeadline(fromStream: true);
@@ -544,7 +564,7 @@ class PlayerProvider extends ChangeNotifier {
 
     deck.playerStateStream.listen((state) {
       if (!identical(deck, _audioPlayer)) return;
-      if (state.playing) {
+      if (state.playing && _isLyricsUiVisible) {
         _startLyricsTicker();
       } else {
         _stopLyricsTicker();
@@ -581,11 +601,28 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // Precise Lyrics Sync (~60ms ticker + lead time + binary search)
+  // Precise Lyrics Sync (runs ONLY while Lyrics UI is visible — zero idle CPU!)
   // ---------------------------------------------------------------------------
+  void setLyricsUiVisible(bool visible) {
+    if (_isLyricsUiVisible == visible) return;
+    _isLyricsUiVisible = visible;
+    if (visible) {
+      _updateActiveLyricLine(_audioPlayer.position);
+      if (_audioPlayer.playing) {
+        _startLyricsTicker();
+      }
+    } else {
+      _stopLyricsTicker();
+    }
+  }
+
   void _startLyricsTicker() {
-    if (_lyricsTicker != null) return;
-    _lyricsTicker = Timer.periodic(const Duration(milliseconds: 45), (_) {
+    if (!_isLyricsUiVisible || _lyricsTicker != null) return;
+    _lyricsTicker = Timer.periodic(const Duration(milliseconds: 55), (_) {
+      if (!_isLyricsUiVisible) {
+        _stopLyricsTicker();
+        return;
+      }
       final lyr = _currentLyrics;
       if (lyr == null || lyr.lines.isEmpty || !lyr.isSynced) return;
       _updateActiveLyricLine(_audioPlayer.position);
@@ -2768,6 +2805,36 @@ class PlayerProvider extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt('loudness_gain_mb_v3', _loudnessGainMb);
+  }
+
+  Future<void> setReverbPreset(int presetCode) async {
+    _reverbPreset = presetCode.clamp(0, 6);
+    await _equalizerService.setReverbPreset(_reverbPreset);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('reverb_preset_v3', _reverbPreset);
+  }
+
+  Future<void> setStereoBalance(double balance) async {
+    _stereoBalance = balance.clamp(-1.0, 1.0);
+    // Snap cleanly to exact center when within 4% deadzone
+    if (_stereoBalance.abs() < 0.04) _stereoBalance = 0.0;
+    await _equalizerService.setStereoBalance(_stereoBalance);
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('stereo_balance_v3', _stereoBalance);
+  }
+
+  Future<void> refreshSystemMonoAudio() async {
+    _systemMonoAudio = await _equalizerService.getSystemMonoAudio();
+    notifyListeners();
+  }
+
+  Future<void> openSystemMonoAudioSettings() async {
+    await _equalizerService.openMonoAudioSettings();
+    Future.delayed(const Duration(milliseconds: 1200), () {
+      unawaited(refreshSystemMonoAudio());
+    });
   }
 
   Future<void> setHiRes24BitEnabled(bool enabled) async {

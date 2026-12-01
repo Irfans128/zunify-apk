@@ -1152,6 +1152,7 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
     return Stack(
       fit: StackFit.expand,
       children: [
+        // Static backdrop & expensive sigma Gaussian blur cached ONCE per track in its own RepaintBoundary!
         RepaintBoundary(
           child: Stack(
             fit: StackFit.expand,
@@ -1170,7 +1171,7 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
                       scale: 1.22,
                       child: CachedNetworkImage(
                         imageUrl: widget.imageUrl!,
-                        memCacheWidth: 120,
+                        memCacheWidth: 96,
                         fit: BoxFit.cover,
                         fadeInDuration: const Duration(milliseconds: 260),
                         errorWidget: (_, __, ___) => const SizedBox.shrink(),
@@ -1178,26 +1179,37 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
                     ),
                   ),
                 ),
-              IgnorePointer(
-                child: AnimatedBuilder(
-                  animation: _controller,
-                  builder: (context, _) {
-                    final t = _controller.value * 2 * math.pi * speedFactor;
-                    return CustomPaint(
-                      isComplex: true,
-                      painter: _LiquidOrbsPainter(
-                        phase: t,
-                        primaryColor:
-                            widget.primaryColor.withOpacity(effectiveIntensity),
-                        secondaryColor: widget.secondaryColor
-                            .withOpacity(effectiveIntensity * 0.90),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              IgnorePointer(
-                child: DecoratedBox(
+            ],
+          ),
+        ),
+        // Lightweight breathing aurora orbs isolated in their own RepaintBoundary (never re-blurs artwork!)
+        IgnorePointer(
+          child: RepaintBoundary(
+            child: AnimatedBuilder(
+              animation: _controller,
+              builder: (context, _) {
+                final t = _controller.value * 2 * math.pi * speedFactor;
+                return CustomPaint(
+                  isComplex: true,
+                  painter: _LiquidOrbsPainter(
+                    phase: t,
+                    primaryColor:
+                        widget.primaryColor.withOpacity(effectiveIntensity),
+                    secondaryColor: widget.secondaryColor
+                        .withOpacity(effectiveIntensity * 0.90),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        // Static vertical contrast vignette + matte micro-grain cached once
+        IgnorePointer(
+          child: RepaintBoundary(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
@@ -1211,16 +1223,11 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
                     ),
                   ),
                 ),
-              ),
-              // Subtle optical matte film micro-grain (~2.4% opacity, cached in RepaintBoundary)
-              const IgnorePointer(
-                child: RepaintBoundary(
-                  child: CustomPaint(
-                    painter: _MicroGrainPainter(),
-                  ),
+                const CustomPaint(
+                  painter: _MicroGrainPainter(),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         widget.child,
