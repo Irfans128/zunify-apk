@@ -10,9 +10,9 @@ import 'state/zunifyg_controller.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Ultra-lean image RAM cap for potato devices
-  PaintingBinding.instance.imageCache.maximumSize = 36;
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 8 * 1024 * 1024;
+  // Ultra-lean image RAM cap for potato / gaming devices
+  PaintingBinding.instance.imageCache.maximumSize = 24;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 5 * 1024 * 1024;
 
   await SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
@@ -55,12 +55,12 @@ class ZunifyGApp extends StatelessWidget {
   Widget build(BuildContext context) {
     final baseTheme = ThemeData(
       brightness: Brightness.dark,
-      scaffoldBackgroundColor: const Color(0xFF09090B),
+      scaffoldBackgroundColor: const Color(0xFF000000),
       colorScheme: const ColorScheme.dark(
-        primary: Color(0xFF00E676),
+        primary: Color(0xFF1ED760),
         onPrimary: Colors.black,
-        surface: Color(0xFF141418),
-        onSurface: Color(0xFFF4F4F5),
+        surface: Color(0xFF121215),
+        onSurface: Color(0xFFF5F5F7),
       ),
       splashFactory: NoSplash.splashFactory,
       highlightColor: Colors.transparent,
@@ -71,7 +71,7 @@ class ZunifyGApp extends StatelessWidget {
       value: const SystemUiOverlayStyle(
         statusBarColor: Colors.transparent,
         statusBarIconBrightness: Brightness.light,
-        systemNavigationBarColor: Color(0xFF0F0F13),
+        systemNavigationBarColor: Color(0xFF0A0A0D),
         systemNavigationBarIconBrightness: Brightness.light,
       ),
       child: MaterialApp(

@@ -13,6 +13,7 @@ dependencies:
   # Ultra-Lean Audio Engine & Notification Media Controls
   just_audio: ^0.9.40
   audio_service: ^0.18.15
+  audio_session: ^0.1.21
 
   # Minimal Networking & Local Offline Storage
   http: ^1.2.2

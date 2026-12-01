@@ -13,17 +13,15 @@ import '../services/lite_download_service.dart';
 import '../services/lite_ytm_service.dart';
 
 /// Ultra-lean State Controller for ZunifyG.
-/// Features:
-/// 1. Song Search & Playback + Notification Skip/Pause/Play Controls
-/// 2. Spotify-style Radio Algorithm (RDAMVM + RD + Taste History + Skip Penalty + Artist Diversity)
-/// 3. Local Playlists
-/// 4. Private In-App Offline Song Downloader
-/// 5. Repeat Mode (Off / All / One)
-/// 6. 3-Tier Audio Quality (Low / Standard / High)
+/// - Mode Game (Mix Audio / Anti-Pause, default ON) + Independent Music Volume
+/// - Offline-first atomic playback + Auto-retry / safe auto-skip recovery
+/// - Scoped ValueNotifiers for download progress & volume to prevent mass UI rebuilds
 class ZunifyGController extends ChangeNotifier {
   static const _kPrefQuality = 'zg_quality_tier';
   static const _kPrefRepeat = 'zg_repeat_mode';
   static const _kPrefAutoRadio = 'zg_auto_radio';
+  static const _kPrefGameMix = 'zg_game_mix_mode';
+  static const _kPrefVolume = 'zg_music_volume';
   static const _kPrefPlaylists = 'zg_playlists_v1';
   static const _kPrefDownloads = 'zg_downloads_v1';
   static const _kPrefHistory = 'zg_search_history_v1';
@@ -43,6 +41,7 @@ class ZunifyGController extends ChangeNotifier {
   bool _isLoading = false;
   bool _isFetchingRadio = false;
   int _playToken = 0;
+  int _consecutiveErrors = 0;
 
   // Spotify-style taste signals
   final List<String> _recentHistoryIds = [];
@@ -53,18 +52,31 @@ class ZunifyGController extends ChangeNotifier {
   String _qualityTier = 'low';
   int _repeatMode = 0; // 0 = Off, 1 = Repeat All, 2 = Repeat One
   bool _autoRadioEnabled = true;
+  bool _gameMixMode = true; // Default ON for gaming anti-pause
+  double _musicVolume = 1.0;
   int _activeBitrateKbps = 64;
 
   // Playlists, Downloads & Search History
   List<LitePlaylist> _playlists = [];
   List<LiteSong> _downloadedSongs = [];
   final Map<String, double> _downloadProgress = {};
+  final Set<String> _userCancelledDownloads = {};
   List<String> _searchHistory = [];
 
-  // Resume state
+  // Scoped notifiers so fast updates never rebuild the whole widget tree
+  final ValueNotifier<Map<String, double>> downloadProgressNotifier =
+      ValueNotifier<Map<String, double>>(const {});
+  final ValueNotifier<double> musicVolumeNotifier = ValueNotifier<double>(1.0);
+  final ValueNotifier<String?> errorMessageNotifier =
+      ValueNotifier<String?>(null);
+
+  // Resume state & subscriptions
   Duration _savedResumePos = Duration.zero;
   bool _needsInitialLoadForResume = false;
   Timer? _posSaveTimer;
+  StreamSubscription<PlayerState>? _playerStateSub;
+  bool _lastReportedPlaying = false;
+  ProcessingState _lastReportedProcessing = ProcessingState.idle;
 
   ZunifyGController({
     LiteAudioHandler? handler,
@@ -72,9 +84,16 @@ class ZunifyGController extends ChangeNotifier {
     required LiteDownloadService downloader,
   })  : _handler = handler,
         _downloader = downloader {
-    _player = _handler?.player ?? AudioPlayer();
+    _player = _handler?.player ??
+        AudioPlayer(
+          handleInterruptions: false,
+          androidApplyAudioAttributes: true,
+        );
+    _handler?.onPlayCallback = _handleRemotePlay;
+    _handler?.onPauseCallback = _handleRemotePause;
     _handler?.onNextCallback = playNext;
     _handler?.onPreviousCallback = playPrevious;
+    _handler?.onSeekCallback = seek;
     _bindListeners();
   }
 
@@ -92,6 +111,8 @@ class ZunifyGController extends ChangeNotifier {
   String get qualityTier => _qualityTier;
   int get repeatMode => _repeatMode;
   bool get autoRadioEnabled => _autoRadioEnabled;
+  bool get gameMixMode => _gameMixMode;
+  double get musicVolume => _musicVolume;
   int get activeBitrateKbps => _activeBitrateKbps;
   List<LitePlaylist> get playlists => List.unmodifiable(_playlists);
   List<LiteSong> get downloadedSongs => List.unmodifiable(_downloadedSongs);
@@ -109,6 +130,7 @@ class ZunifyGController extends ChangeNotifier {
     return null;
   }
 
+  bool get isPendingResume => _needsInitialLoadForResume;
   Duration get position =>
       _needsInitialLoadForResume ? _savedResumePos : _player.position;
   Duration get duration =>
@@ -148,15 +170,31 @@ class ZunifyGController extends ChangeNotifier {
     }
   }
 
+  void clearErrorMessage() {
+    if (errorMessageNotifier.value != null) {
+      errorMessageNotifier.value = null;
+    }
+  }
+
+  void _emitError(String msg) {
+    errorMessageNotifier.value = null;
+    errorMessageNotifier.value = msg;
+  }
+
   void _bindListeners() {
-    _player.playerStateStream.listen((state) {
+    _playerStateSub = _player.playerStateStream.listen((state) {
       if (state.processingState == ProcessingState.completed) {
         _onTrackCompleted();
       }
-      notifyListeners();
+      if (state.playing != _lastReportedPlaying ||
+          state.processingState != _lastReportedProcessing) {
+        _lastReportedPlaying = state.playing;
+        _lastReportedProcessing = state.processingState;
+        notifyListeners();
+      }
     });
 
-    _posSaveTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+    _posSaveTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (_player.playing && currentSong != null) {
         unawaited(_persistLastPlayback());
       }
@@ -168,6 +206,22 @@ class ZunifyGController extends ChangeNotifier {
     _qualityTier = prefs.getString(_kPrefQuality) ?? 'low';
     _repeatMode = prefs.getInt(_kPrefRepeat) ?? 0;
     _autoRadioEnabled = prefs.getBool(_kPrefAutoRadio) ?? true;
+    _gameMixMode = prefs.getBool(_kPrefGameMix) ?? true;
+    _musicVolume = (prefs.getDouble(_kPrefVolume) ?? 1.0).clamp(0.0, 1.0);
+    musicVolumeNotifier.value = _musicVolume;
+
+    // Apply Game Mix & independent music volume immediately
+    await _handler?.setGameMixMode(_gameMixMode);
+    if (_handler != null) {
+      await _handler!.setUserVolume(_musicVolume);
+    } else {
+      try {
+        await _player.setVolume(_musicVolume);
+      } catch (_) {}
+    }
+
+    // Clean any interrupted `.part` downloads left over from previous session
+    unawaited(_downloader.cleanOrphanPartFiles());
 
     // Load Playlists
     final rawPl = prefs.getString(_kPrefPlaylists);
@@ -181,25 +235,32 @@ class ZunifyGController extends ChangeNotifier {
       } catch (_) {}
     }
 
-    // Load Downloaded Songs & verify files exist
+    // Load Downloaded Songs & verify files exist and are non-corrupt
     final rawDl = prefs.getString(_kPrefDownloads);
     if (rawDl != null && rawDl.isNotEmpty) {
       try {
         final list = jsonDecode(rawDl) as List<dynamic>;
         final verified = <LiteSong>[];
+        bool pruned = false;
         for (final item in list.whereType<Map>()) {
           final song = LiteSong.fromJson(Map<String, dynamic>.from(item));
-          if (song.localPath != null && await File(song.localPath!).exists()) {
-            verified.add(song.copyWith(isDownloaded: true));
+          if (song.localPath != null) {
+            final f = File(song.localPath!);
+            if (await f.exists() && await f.length() >= 4096) {
+              verified.add(song.copyWith(isDownloaded: true));
+              continue;
+            }
           }
+          pruned = true;
         }
         _downloadedSongs = verified;
+        if (pruned) unawaited(_saveDownloads());
       } catch (_) {}
     }
 
     _searchHistory = prefs.getStringList(_kPrefHistory) ?? [];
 
-    // Restore last played song
+    // Restore last played song & seed MediaSession metadata so TWS/notif Play works
     final rawLast = prefs.getString(_kPrefLastSong);
     final posMs = prefs.getInt(_kPrefLastPosMs) ?? 0;
     if (rawLast != null && rawLast.isNotEmpty) {
@@ -208,14 +269,34 @@ class ZunifyGController extends ChangeNotifier {
           Map<String, dynamic>.from(jsonDecode(rawLast) as Map),
         );
         if (lastSong.videoId.isNotEmpty) {
-          _queue = [lastSong];
+          final resolvedLast = _findDownloaded(lastSong.videoId) ?? lastSong;
+          _queue = [resolvedLast];
           _currentIndex = 0;
           _savedResumePos = Duration(milliseconds: posMs);
           _needsInitialLoadForResume = true;
+          _handler?.updateTrack(
+            MediaItem(
+              id: resolvedLast.videoId,
+              title: resolvedLast.title,
+              artist: resolvedLast.artist,
+              duration: resolvedLast.duration,
+              artUri: resolvedLast.thumbnailUrl.isNotEmpty
+                  ? Uri.tryParse(resolvedLast.thumbnailUrl)
+                  : null,
+            ),
+          );
         }
       } catch (_) {}
     }
     notifyListeners();
+  }
+
+  /// Called when app moves to background (e.g., user switches into a game).
+  void onAppBackgrounded() {
+    ytm.clearSearchCache();
+    if (_player.playing && currentSong != null) {
+      unawaited(_persistLastPlayback());
+    }
   }
 
   Future<void> requestNotificationPermissionIfNeeded() async {
@@ -243,8 +324,54 @@ class ZunifyGController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // 1. Playback Controls (Offline-first + Fast Stream)
+  // 1. Gaming Audio Controls (Anti-Pause Mix + Independent Music Volume)
   // ---------------------------------------------------------------------------
+  Future<void> toggleGameMixMode() async {
+    _gameMixMode = !_gameMixMode;
+    notifyListeners();
+    await _handler?.setGameMixMode(_gameMixMode);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kPrefGameMix, _gameMixMode);
+  }
+
+  Future<void> setMusicVolume(double volume, {bool persist = false}) async {
+    final clamped = volume.clamp(0.0, 1.0);
+    _musicVolume = clamped;
+    musicVolumeNotifier.value = clamped;
+    if (_handler != null) {
+      await _handler!.setUserVolume(clamped);
+    } else {
+      try {
+        await _player.setVolume(clamped);
+      } catch (_) {}
+    }
+    if (persist) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_kPrefVolume, clamped);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2. Playback Controls (Offline-first + Auto-Retry + Safe Auto-Skip)
+  // ---------------------------------------------------------------------------
+  Future<void> _handleRemotePlay() async {
+    if (currentSong == null) return;
+    if (_needsInitialLoadForResume) {
+      await togglePlayPause();
+      return;
+    }
+    if (!_player.playing) {
+      await _player.play();
+    }
+  }
+
+  Future<void> _handleRemotePause() async {
+    if (_player.playing) {
+      await _player.pause();
+      unawaited(_persistLastPlayback());
+    }
+  }
+
   Future<void> playSong(
     LiteSong song, {
     List<LiteSong>? queueList,
@@ -252,6 +379,7 @@ class ZunifyGController extends ChangeNotifier {
   }) async {
     _needsInitialLoadForResume = false;
     _savedResumePos = Duration.zero;
+    _consecutiveErrors = 0;
     unawaited(requestNotificationPermissionIfNeeded());
 
     if (queueList != null && queueList.isNotEmpty) {
@@ -270,7 +398,9 @@ class ZunifyGController extends ChangeNotifier {
 
     await _loadAndPlayAt(_currentIndex);
 
-    if (triggerAlgorithm && _autoRadioEnabled && _queue.length - _currentIndex <= 3) {
+    if (triggerAlgorithm &&
+        _autoRadioEnabled &&
+        _queue.length - _currentIndex <= 3) {
       unawaited(_appendSpotifyRadioRecommendations(song));
     }
   }
@@ -279,17 +409,51 @@ class ZunifyGController extends ChangeNotifier {
     if (index < 0 || index >= _queue.length) return;
     _needsInitialLoadForResume = false;
     _savedResumePos = Duration.zero;
+    _consecutiveErrors = 0;
     _currentIndex = index;
     await _loadAndPlayAt(index);
 
     final cur = currentSong;
-    if (cur != null && _autoRadioEnabled && _queue.length - _currentIndex <= 3) {
+    if (cur != null &&
+        _autoRadioEnabled &&
+        _queue.length - _currentIndex <= 3) {
       unawaited(_appendSpotifyRadioRecommendations(cur));
     }
   }
 
-  Future<void> _loadAndPlayAt(int index, {Duration? startPosition}) async {
+  Future<bool> _tryPlayStream(
+    LiteAudioStream stream, {
+    Duration? startPosition,
+  }) async {
+    try {
+      await _player.setAudioSource(
+        AudioSource.uri(stream.url, headers: stream.headers),
+        initialPosition: startPosition,
+      );
+      return true;
+    } catch (_) {
+      if (stream.hlsUrl != null) {
+        try {
+          await _player.setAudioSource(
+            AudioSource.uri(stream.hlsUrl!, headers: stream.headers),
+            initialPosition: startPosition,
+          );
+          return true;
+        } catch (_) {}
+      }
+      return false;
+    }
+  }
+
+  Future<void> _loadAndPlayAt(
+    int index, {
+    Duration? startPosition,
+    bool allowAutoSkip = false,
+    bool autoPlay = true,
+  }) async {
     if (index < 0 || index >= _queue.length) return;
+    _needsInitialLoadForResume = false;
+    _savedResumePos = Duration.zero;
     final rawSong = _queue[index];
     final dlMatch = _findDownloaded(rawSong.videoId);
     final song = dlMatch ?? rawSong;
@@ -305,60 +469,80 @@ class ZunifyGController extends ChangeNotifier {
         title: song.title,
         artist: song.artist,
         duration: song.duration,
-        artUri: song.thumbnailUrl.isNotEmpty ? Uri.tryParse(song.thumbnailUrl) : null,
+        artUri: song.thumbnailUrl.isNotEmpty
+            ? Uri.tryParse(song.thumbnailUrl)
+            : null,
       ),
     );
 
     try {
-      // Offline playback first (0 KB internet!)
-      if (song.localPath != null && await File(song.localPath!).exists()) {
-        if (token != _playToken) return;
-        await _player.setAudioSource(
-          AudioSource.file(song.localPath!),
-          initialPosition: startPosition,
-        );
-        if (token != _playToken) return;
-        _isLoading = false;
-        notifyListeners();
-        unawaited(_player.play());
-        unawaited(_persistLastPlayback());
-        return;
+      // 1) Offline playback first (0 KB internet, 0 ping impact)
+      if (song.localPath != null) {
+        final localFile = File(song.localPath!);
+        if (await localFile.exists() && await localFile.length() >= 4096) {
+          if (token != _playToken) return;
+          await _player.setAudioSource(
+            AudioSource.file(song.localPath!),
+            initialPosition: startPosition,
+          );
+          if (token != _playToken) return;
+          _consecutiveErrors = 0;
+          _isLoading = false;
+          notifyListeners();
+          if (autoPlay) unawaited(_player.play());
+          unawaited(_persistLastPlayback());
+          return;
+        }
       }
 
-      // Online stream resolution
-      final stream = await ytm.resolveStream(
+      // 2) Online stream resolution with 1x force-refresh retry on failure
+      LiteAudioStream? stream = await ytm.resolveStream(
         song.videoId,
         qualityTier: _qualityTier,
       );
       if (token != _playToken) return;
-      if (stream == null) {
-        _isLoading = false;
-        notifyListeners();
-        return;
+
+      bool loaded = false;
+      if (stream != null) {
+        _activeBitrateKbps = stream.bitrateKbps;
+        loaded = await _tryPlayStream(stream, startPosition: startPosition);
       }
 
-      _activeBitrateKbps = stream.bitrateKbps;
-
-      try {
-        await _player.setAudioSource(
-          AudioSource.uri(stream.url, headers: stream.headers),
-          initialPosition: startPosition,
+      if (!loaded && token == _playToken) {
+        ytm.invalidateStream(song.videoId);
+        stream = await ytm.resolveStream(
+          song.videoId,
+          qualityTier: _qualityTier,
+          forceRefresh: true,
         );
-      } catch (_) {
-        if (stream.hlsUrl != null) {
-          await _player.setAudioSource(
-            AudioSource.uri(stream.hlsUrl!, headers: stream.headers),
-            initialPosition: startPosition,
-          );
-        } else {
-          rethrow;
+        if (token != _playToken) return;
+        if (stream != null) {
+          _activeBitrateKbps = stream.bitrateKbps;
+          loaded = await _tryPlayStream(stream, startPosition: startPosition);
         }
       }
 
       if (token != _playToken) return;
+
+      if (!loaded) {
+        _isLoading = false;
+        _consecutiveErrors++;
+        notifyListeners();
+        if (allowAutoSkip &&
+            _consecutiveErrors < 3 &&
+            _currentIndex + 1 < _queue.length) {
+          _currentIndex++;
+          unawaited(_loadAndPlayAt(_currentIndex, allowAutoSkip: true));
+        } else {
+          _emitError('Gagal memutar "${song.title}". Cek koneksi internet.');
+        }
+        return;
+      }
+
+      _consecutiveErrors = 0;
       _isLoading = false;
       notifyListeners();
-      unawaited(_player.play());
+      if (autoPlay) unawaited(_player.play());
       unawaited(_persistLastPlayback());
 
       if (_currentIndex + 1 < _queue.length) {
@@ -370,7 +554,16 @@ class ZunifyGController extends ChangeNotifier {
     } catch (_) {
       if (token == _playToken) {
         _isLoading = false;
+        _consecutiveErrors++;
         notifyListeners();
+        if (allowAutoSkip &&
+            _consecutiveErrors < 3 &&
+            _currentIndex + 1 < _queue.length) {
+          _currentIndex++;
+          unawaited(_loadAndPlayAt(_currentIndex, allowAutoSkip: true));
+        } else {
+          _emitError('Gagal memutar "${song.title}". Cek koneksi internet.');
+        }
       }
     }
   }
@@ -381,7 +574,7 @@ class ZunifyGController extends ChangeNotifier {
       _needsInitialLoadForResume = false;
       final resumeAt = _savedResumePos;
       await _loadAndPlayAt(_currentIndex, startPosition: resumeAt);
-      if (_autoRadioEnabled && _queue.length <= 2) {
+      if (_autoRadioEnabled && _queue.length <= 2 && currentSong != null) {
         unawaited(_appendSpotifyRadioRecommendations(currentSong!));
       }
       return;
@@ -406,6 +599,7 @@ class ZunifyGController extends ChangeNotifier {
 
   Future<void> playNext({bool userInitiated = true}) async {
     if (_queue.isEmpty) return;
+    if (userInitiated) _consecutiveErrors = 0;
 
     // Spotify-style skip penalty: skipping within first 25s lowers artist weight
     if (userInitiated && currentSong != null && _player.position.inSeconds < 25) {
@@ -413,7 +607,7 @@ class ZunifyGController extends ChangeNotifier {
       _artistSkipPenalty[artKey] = (_artistSkipPenalty[artKey] ?? 0) + 1;
     }
 
-    if (_repeatMode == 2) {
+    if (_repeatMode == 2 && !userInitiated) {
       await _player.seek(Duration.zero);
       await _player.play();
       return;
@@ -421,27 +615,30 @@ class ZunifyGController extends ChangeNotifier {
 
     if (_currentIndex + 1 < _queue.length) {
       _currentIndex++;
-      await _loadAndPlayAt(_currentIndex);
+      await _loadAndPlayAt(_currentIndex, allowAutoSkip: !userInitiated);
       final cur = currentSong;
-      if (cur != null && _autoRadioEnabled && _queue.length - _currentIndex <= 3) {
+      if (cur != null &&
+          _autoRadioEnabled &&
+          _queue.length - _currentIndex <= 3) {
         unawaited(_appendSpotifyRadioRecommendations(cur));
       }
     } else if (_repeatMode == 1) {
       _currentIndex = 0;
-      await _loadAndPlayAt(0);
+      await _loadAndPlayAt(0, allowAutoSkip: !userInitiated);
     } else if (_autoRadioEnabled && currentSong != null) {
       await _appendSpotifyRadioRecommendations(currentSong!);
       if (_currentIndex + 1 < _queue.length) {
         _currentIndex++;
-        await _loadAndPlayAt(_currentIndex);
+        await _loadAndPlayAt(_currentIndex, allowAutoSkip: !userInitiated);
       }
     }
   }
 
   Future<void> playPrevious() async {
     if (_queue.isEmpty) return;
-    if (_player.position.inSeconds > 3) {
-      await _player.seek(Duration.zero);
+    _consecutiveErrors = 0;
+    if (position.inSeconds > 3) {
+      await seek(Duration.zero);
       return;
     }
     if (_currentIndex > 0) {
@@ -464,7 +661,7 @@ class ZunifyGController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // 2. Spotify-Style Radio Algorithm (Taste-Aware Scoring + Artist Diversity)
+  // 3. Spotify-Style Radio Algorithm (Taste-Aware Scoring + Artist Diversity)
   // ---------------------------------------------------------------------------
   Future<void> _appendSpotifyRadioRecommendations(LiteSong seed) async {
     if (_isFetchingRadio) return;
@@ -482,17 +679,14 @@ class ZunifyGController extends ChangeNotifier {
       );
       if (rawRecs.isEmpty) return;
 
-      // Score and sort candidates like Spotify Radio:
-      // Prefer fresh artists (avoid back-to-back same artist) and penalize skipped artists
       final scored = List<LiteSong>.from(rawRecs);
       scored.sort((a, b) {
         final penA = _artistSkipPenalty[a.artist.toLowerCase()] ?? 0;
         final penB = _artistSkipPenalty[b.artist.toLowerCase()] ?? 0;
         if (penA != penB) return penA.compareTo(penB);
-        return _rng.nextInt(3) - 1; // Slight organic jitter among equal scores
+        return _rng.nextInt(3) - 1;
       });
 
-      // Interleave so identical artists don't cluster consecutively
       final ordered = <LiteSong>[];
       final deferred = <LiteSong>[];
       String lastArtist = currentSong?.artist.toLowerCase() ?? '';
@@ -540,7 +734,7 @@ class ZunifyGController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // 3. Repeat & Quality Controls
+  // 4. Repeat & Quality Controls
   // ---------------------------------------------------------------------------
   Future<void> cycleRepeatMode() async {
     _repeatMode = (_repeatMode + 1) % 3;
@@ -562,8 +756,11 @@ class ZunifyGController extends ChangeNotifier {
         !isDownloaded(currentSong!.videoId)) {
       final pos = _player.position;
       final wasPlaying = _player.playing;
-      await _loadAndPlayAt(_currentIndex, startPosition: pos);
-      if (!wasPlaying) await _player.pause();
+      await _loadAndPlayAt(
+        _currentIndex,
+        startPosition: pos,
+        autoPlay: wasPlaying,
+      );
     }
   }
 
@@ -575,8 +772,14 @@ class ZunifyGController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Private Offline Song Downloader
+  // 5. Private Atomic Offline Song Downloader
   // ---------------------------------------------------------------------------
+  void _publishDownloadProgress() {
+    downloadProgressNotifier.value = Map<String, double>.unmodifiable(
+      Map<String, double>.from(_downloadProgress),
+    );
+  }
+
   Future<void> _saveDownloads() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
@@ -586,22 +789,31 @@ class ZunifyGController extends ChangeNotifier {
   }
 
   Future<bool> downloadSong(LiteSong song) async {
-    if (isDownloaded(song.videoId) || _downloadProgress.containsKey(song.videoId)) {
+    if (isDownloaded(song.videoId) ||
+        _downloadProgress.containsKey(song.videoId)) {
       return true;
     }
-    _downloadProgress[song.videoId] = 0.01;
-    notifyListeners();
+    _userCancelledDownloads.remove(song.videoId);
+    _downloadProgress[song.videoId] = 0.02;
+    _publishDownloadProgress();
 
     final saved = await _downloader.downloadSong(
       song,
       qualityTier: _qualityTier,
       onProgress: (p) {
+        if (!_downloadProgress.containsKey(song.videoId)) return;
         _downloadProgress[song.videoId] = p;
-        notifyListeners();
+        _publishDownloadProgress();
       },
     );
 
     _downloadProgress.remove(song.videoId);
+    _publishDownloadProgress();
+
+    if (_userCancelledDownloads.remove(song.videoId)) {
+      return false;
+    }
+
     if (saved != null) {
       _downloadedSongs.removeWhere((s) => s.videoId == saved.videoId);
       _downloadedSongs.insert(0, saved);
@@ -609,19 +821,32 @@ class ZunifyGController extends ChangeNotifier {
       await _saveDownloads();
       return true;
     }
-    notifyListeners();
+    _emitError('Download "${song.title}" gagal. Coba lagi.');
     return false;
+  }
+
+  void cancelDownload(String videoId) {
+    if (!_downloadProgress.containsKey(videoId)) return;
+    _userCancelledDownloads.add(videoId);
+    _downloader.cancelDownload(videoId);
+    _downloadProgress.remove(videoId);
+    _publishDownloadProgress();
   }
 
   Future<void> deleteDownload(String videoId) async {
     _downloadedSongs.removeWhere((s) => s.videoId == videoId);
+    for (int i = 0; i < _queue.length; i++) {
+      if (_queue[i].videoId == videoId && _queue[i].localPath != null) {
+        _queue[i] = _queue[i].copyWith(clearLocalPath: true, isDownloaded: false);
+      }
+    }
     notifyListeners();
     await _downloader.deleteSong(videoId);
     await _saveDownloads();
   }
 
   // ---------------------------------------------------------------------------
-  // 5. Local Playlists
+  // 6. Local Playlists
   // ---------------------------------------------------------------------------
   Future<void> _savePlaylists() async {
     final prefs = await SharedPreferences.getInstance();
@@ -673,7 +898,7 @@ class ZunifyGController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // 6. Search History
+  // 7. Search History
   // ---------------------------------------------------------------------------
   Future<void> addSearchHistory(String query) async {
     final q = query.trim();
@@ -683,6 +908,13 @@ class ZunifyGController extends ChangeNotifier {
     if (_searchHistory.length > 8) {
       _searchHistory = _searchHistory.take(8).toList();
     }
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_kPrefHistory, _searchHistory);
+  }
+
+  Future<void> removeSearchHistory(String query) async {
+    _searchHistory.removeWhere((e) => e.toLowerCase() == query.toLowerCase());
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(_kPrefHistory, _searchHistory);
@@ -698,6 +930,12 @@ class ZunifyGController extends ChangeNotifier {
   @override
   void dispose() {
     _posSaveTimer?.cancel();
+    _playerStateSub?.cancel();
+    downloadProgressNotifier.dispose();
+    musicVolumeNotifier.dispose();
+    errorMessageNotifier.dispose();
+    ytm.dispose();
+    _downloader.dispose();
     super.dispose();
   }
 }

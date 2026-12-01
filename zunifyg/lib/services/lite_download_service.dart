@@ -4,9 +4,13 @@ import 'package:path_provider/path_provider.dart';
 import '../models/lite_song.dart';
 import 'lite_ytm_service.dart';
 
-/// Ultra-lightweight private in-app offline downloader for ZunifyG.
+/// Ultra-lightweight, atomic private in-app offline downloader for ZunifyG.
+/// Writes to a `.part` temp file, verifies completeness, then atomically renames
+/// to `.m4a` so interrupted networks never leave corrupt playable tracks behind.
 class LiteDownloadService {
   final LiteYtmService _ytm;
+  final http.Client _client = http.Client();
+  final Set<String> _cancelledIds = {};
 
   LiteDownloadService(this._ytm);
 
@@ -19,57 +23,137 @@ class LiteDownloadService {
     return dir;
   }
 
+  /// Removes leftover `.part` temp files from interrupted downloads on startup.
+  Future<void> cleanOrphanPartFiles() async {
+    try {
+      final dir = await _vaultDir();
+      await for (final entity in dir.list()) {
+        if (entity is File && entity.path.endsWith('.part')) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+
+  void cancelDownload(String videoId) {
+    _cancelledIds.add(videoId);
+  }
+
   Future<LiteSong?> downloadSong(
     LiteSong song, {
     required String qualityTier,
     void Function(double progress)? onProgress,
   }) async {
+    _cancelledIds.remove(song.videoId);
+    File? partFile;
+    IOSink? sink;
+
     try {
       final dir = await _vaultDir();
+      final finalPath = '${dir.path}/track_${song.videoId}.m4a';
+      partFile = File('$finalPath.part');
+
+      // Clean any stale partial file first
+      if (await partFile.exists()) {
+        try {
+          await partFile.delete();
+        } catch (_) {}
+      }
+
       final stream = await _ytm.resolveStream(
         song.videoId,
         qualityTier: qualityTier,
       );
-      if (stream == null) return null;
+      if (stream == null || _cancelledIds.contains(song.videoId)) return null;
 
-      final audioPath = '${dir.path}/track_${song.videoId}.m4a';
       final req = http.Request('GET', stream.url);
       req.headers.addAll(stream.headers);
 
-      final res = await req.send().timeout(const Duration(seconds: 25));
-      if (res.statusCode >= 400) return null;
+      final res = await _client.send(req).timeout(const Duration(seconds: 25));
+      if (res.statusCode < 200 || res.statusCode >= 300) return null;
 
       final total = res.contentLength ?? 0;
       int received = 0;
-      final file = File(audioPath);
-      final sink = file.openWrite();
+      double lastReported = 0.0;
+      int lastReportMs = 0;
 
-      await for (final chunk in res.stream) {
+      sink = partFile.openWrite();
+
+      await for (final chunk in res.stream.timeout(const Duration(seconds: 20))) {
+        if (_cancelledIds.contains(song.videoId)) {
+          await sink.close();
+          sink = null;
+          await _safeDelete(partFile);
+          return null;
+        }
         sink.add(chunk);
         received += chunk.length;
-        if (total > 0) {
-          onProgress?.call((received / total).clamp(0.0, 0.98));
+
+        if (total > 0 && onProgress != null) {
+          final frac = (received / total).clamp(0.0, 0.98);
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (frac - lastReported >= 0.025 || nowMs - lastReportMs >= 250) {
+            lastReported = frac;
+            lastReportMs = nowMs;
+            onProgress(frac);
+          }
         }
       }
+
       await sink.flush();
       await sink.close();
+      sink = null;
 
-      if (!await file.exists() || await file.length() < 1024) {
+      if (_cancelledIds.contains(song.videoId)) {
+        await _safeDelete(partFile);
         return null;
       }
 
+      if (!await partFile.exists()) return null;
+      final fileSize = await partFile.length();
+      // Reject empty or severely truncated files
+      if (fileSize < 4096 || (total > 0 && fileSize < (total * 0.95).floor())) {
+        await _safeDelete(partFile);
+        return null;
+      }
+
+      final finalFile = File(finalPath);
+      if (await finalFile.exists()) {
+        await _safeDelete(finalFile);
+      }
+      await partFile.rename(finalPath);
+
       onProgress?.call(1.0);
-      return song.copyWith(localPath: audioPath, isDownloaded: true);
+      return song.copyWith(localPath: finalPath, isDownloaded: true);
     } catch (_) {
+      try {
+        await sink?.close();
+      } catch (_) {}
+      await _safeDelete(partFile);
       return null;
+    } finally {
+      _cancelledIds.remove(song.videoId);
     }
+  }
+
+  Future<void> _safeDelete(File? f) async {
+    if (f == null) return;
+    try {
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
   }
 
   Future<void> deleteSong(String videoId) async {
     try {
       final dir = await _vaultDir();
-      final f = File('${dir.path}/track_$videoId.m4a');
-      if (await f.exists()) await f.delete();
+      await _safeDelete(File('${dir.path}/track_$videoId.m4a'));
+      await _safeDelete(File('${dir.path}/track_$videoId.m4a.part'));
     } catch (_) {}
+  }
+
+  void dispose() {
+    _client.close();
   }
 }

@@ -41,17 +41,33 @@ class LiteYtmService {
   static const _chars =
       'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
+  static const _webRemixVersion = '1.20250501.03.00';
+  static final RegExp _durationTokenRe = RegExp(r'^\d{1,2}:\d{2}(?::\d{2})?$');
+
   final Random _rng = Random();
   final http.Client _http = http.Client();
 
   String? _visitorData;
   DateTime? _visitorFetchedAt;
+  bool lastSearchHadError = false;
 
   final Map<String, _CachedStream> _streamCache = {};
   final Map<String, List<LiteSong>> _searchCache = {};
 
   LiteYtmService() {
     unawaited(_getVisitorData());
+  }
+
+  void clearSearchCache() {
+    _searchCache.clear();
+  }
+
+  void invalidateStream(String videoId) {
+    _streamCache.removeWhere((k, _) => k.startsWith('${videoId}_'));
+  }
+
+  void dispose() {
+    _http.close();
   }
 
   String _randToken(int len) {
@@ -70,8 +86,9 @@ class LiteYtmService {
     }
   }
 
-  Future<String?> _getVisitorData() async {
-    if (_visitorData != null &&
+  Future<String?> _getVisitorData({bool forceRefresh = false}) async {
+    if (!forceRefresh &&
+        _visitorData != null &&
         _visitorFetchedAt != null &&
         DateTime.now().difference(_visitorFetchedAt!).inMinutes < 45) {
       return _visitorData;
@@ -160,6 +177,7 @@ class LiteYtmService {
 
   /// Fast Songs-Only search
   Future<List<LiteSong>> searchSongs(String query, {int limit = 20}) async {
+    lastSearchHadError = false;
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
 
@@ -183,7 +201,7 @@ class LiteYtmService {
               'context': {
                 'client': {
                   'clientName': 'WEB_REMIX',
-                  'clientVersion': '1.20250101.01.00',
+                  'clientVersion': _webRemixVersion,
                   'hl': 'id',
                   'gl': 'ID',
                 },
@@ -192,7 +210,10 @@ class LiteYtmService {
           )
           .timeout(const Duration(seconds: 9));
 
-      if (res.statusCode != 200) return const [];
+      if (res.statusCode != 200) {
+        lastSearchHadError = true;
+        return const [];
+      }
       final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
       _captureVisitor(data);
 
@@ -250,7 +271,13 @@ class LiteYtmService {
                       t.trim().toLowerCase() != 'song')
                   .toList();
               if (parts.isNotEmpty) artist = parts.first;
-              if (parts.length >= 2) durSec = _parseDuration(parts.last);
+              for (int pi = parts.length - 1; pi >= 0; pi--) {
+                final cand = parts[pi].trim();
+                if (_durationTokenRe.hasMatch(cand)) {
+                  durSec = _parseDuration(cand);
+                  break;
+                }
+              }
             }
           }
 
@@ -298,6 +325,7 @@ class LiteYtmService {
       }
       return out;
     } catch (_) {
+      lastSearchHadError = true;
       return const [];
     }
   }
@@ -320,7 +348,7 @@ class LiteYtmService {
               'context': {
                 'client': {
                   'clientName': 'WEB_REMIX',
-                  'clientVersion': '1.20250101.01.00',
+                  'clientVersion': _webRemixVersion,
                   'hl': 'id',
                   'gl': 'ID',
                 },
@@ -396,7 +424,7 @@ class LiteYtmService {
     try {
       final client = <String, dynamic>{
         'clientName': 'WEB_REMIX',
-        'clientVersion': '1.20250101.01.00',
+        'clientVersion': _webRemixVersion,
         'hl': 'id',
         'gl': 'ID',
         if (_visitorData != null && _visitorData!.isNotEmpty)
@@ -532,26 +560,43 @@ class LiteYtmService {
     return out;
   }
 
-  /// Direct audio stream resolver (VISIONOS InnerTube) with 3 quality tiers
+  /// Direct audio stream resolver (VISIONOS + IOS fallback InnerTube) with 3 quality tiers
   Future<LiteAudioStream?> resolveStream(
     String videoId, {
     String qualityTier = 'low',
+    bool forceRefresh = false,
   }) async {
     final key = '${videoId}_$qualityTier';
-    final cached = _streamCache[key];
-    if (cached != null && cached.isValid) return cached.stream;
+    if (forceRefresh) {
+      _streamCache.remove(key);
+    } else {
+      final cached = _streamCache[key];
+      if (cached != null && cached.isValid) return cached.stream;
+    }
 
-    final visitor = await _getVisitorData();
+    final visitor = await _getVisitorData(forceRefresh: forceRefresh);
     const clients = [
       {
+        'name': 'VISIONOS',
         'ver': '1.04',
         'model': 'RealityDevice17,1',
+        'osName': 'visionOS',
         'os': '26.6.0.23O770',
         'ua': 'com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; US)',
       },
       {
+        'name': 'IOS',
+        'ver': '20.10.4',
+        'model': 'iPhone16,2',
+        'osName': 'iOS',
+        'os': '18.3.2.22D82',
+        'ua': 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+      },
+      {
+        'name': 'VISIONOS',
         'ver': '1.02',
         'model': 'RealityDevice14,1',
+        'osName': 'visionOS',
         'os': '25.6.0.23O471',
         'ua': 'com.google.visionos.youtube/1.02(RealityDevice14,1; U; CPU visionOS 25_6_0 like Mac OS X; US)',
       },
@@ -564,13 +609,13 @@ class LiteYtmService {
         final cpn = _randToken(16);
 
         final clientCtx = <String, dynamic>{
-          'clientName': 'VISIONOS',
+          'clientName': c['name'],
           'clientVersion': c['ver'],
           'clientScreen': 'WATCH',
           'platform': 'MOBILE',
           'deviceMake': 'Apple',
           'deviceModel': c['model'],
-          'osName': 'visionOS',
+          'osName': c['osName'],
           'osVersion': c['os'],
           'hl': 'en-GB',
           'gl': 'US',
@@ -644,11 +689,7 @@ class LiteYtmService {
           }
 
           String streamUrl = chosen['url'].toString();
-          final len = int.tryParse(chosen['contentLength']?.toString() ?? '') ?? 0;
           if (!streamUrl.contains('&cpn=')) streamUrl = '$streamUrl&cpn=$cpn';
-          if (len > 0 && !streamUrl.contains('&range=')) {
-            streamUrl = '$streamUrl&range=0-$len';
-          }
 
           final resolved = LiteAudioStream(
             url: Uri.parse(streamUrl),

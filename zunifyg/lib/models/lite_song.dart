@@ -28,6 +28,7 @@ class LiteSong {
   LiteSong copyWith({
     String? localPath,
     bool? isDownloaded,
+    bool clearLocalPath = false,
   }) {
     return LiteSong(
       videoId: videoId,
@@ -35,7 +36,7 @@ class LiteSong {
       artist: artist,
       durationSeconds: durationSeconds,
       thumbnailUrl: thumbnailUrl,
-      localPath: localPath ?? this.localPath,
+      localPath: clearLocalPath ? null : (localPath ?? this.localPath),
       isDownloaded: isDownloaded ?? this.isDownloaded,
     );
   }
