@@ -551,14 +551,16 @@ class LiteYtmService {
         forceRefresh: Boolean = false
     ): LiteAudioStream? = withContext(Dispatchers.IO) {
         val key = "${videoId}_${qualityTier.key}"
-        synchronized(streamCache) {
+        val cachedStream: LiteAudioStream? = synchronized(streamCache) {
             if (forceRefresh) {
                 streamCache.remove(key)
+                null
             } else {
                 val cached = streamCache[key]
-                if (cached != null && cached.isValid) return@withContext cached.stream
+                if (cached != null && cached.isValid) cached.stream else null
             }
         }
+        if (cachedStream != null) return@withContext cachedStream
 
         val visitor = getVisitorDataSync(forceRefresh = forceRefresh)
         for (profile in PLAYER_CLIENTS) {
