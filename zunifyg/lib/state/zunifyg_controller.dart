@@ -213,7 +213,7 @@ class ZunifyGController extends ChangeNotifier {
     // Apply Game Mix & independent music volume immediately
     await _handler?.setGameMixMode(_gameMixMode);
     if (_handler != null) {
-      await _handler!.setUserVolume(_musicVolume);
+      await _handler.setUserVolume(_musicVolume);
     } else {
       try {
         await _player.setVolume(_musicVolume);
@@ -339,7 +339,7 @@ class ZunifyGController extends ChangeNotifier {
     _musicVolume = clamped;
     musicVolumeNotifier.value = clamped;
     if (_handler != null) {
-      await _handler!.setUserVolume(clamped);
+      await _handler.setUserVolume(clamped);
     } else {
       try {
         await _player.setVolume(clamped);

@@ -79,16 +79,17 @@ class LiteDownloadService {
       double lastReported = 0.0;
       int lastReportMs = 0;
 
-      sink = partFile.openWrite();
+      final activeSink = partFile.openWrite();
+      sink = activeSink;
 
       await for (final chunk in res.stream.timeout(const Duration(seconds: 20))) {
         if (_cancelledIds.contains(song.videoId)) {
-          await sink.close();
+          await activeSink.close();
           sink = null;
           await _safeDelete(partFile);
           return null;
         }
-        sink.add(chunk);
+        activeSink.add(chunk);
         received += chunk.length;
 
         if (total > 0 && onProgress != null) {
@@ -102,8 +103,8 @@ class LiteDownloadService {
         }
       }
 
-      await sink.flush();
-      await sink.close();
+      await activeSink.flush();
+      await activeSink.close();
       sink = null;
 
       if (_cancelledIds.contains(song.videoId)) {
