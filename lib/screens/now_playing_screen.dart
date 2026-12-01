@@ -41,6 +41,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
   bool _userScrollingLyrics = false;
   bool _isDraggingSeekSlider = false;
   double? _dragSeekMs;
+  double _dismissDragOffset = 0.0;
+  bool _isDismissDragging = false;
+  double _artDragCumulativeDy = 0.0;
 
   Timer? _resumeAutoScrollTimer;
   Timer? _smoothKaraokeTimer;
@@ -60,9 +63,46 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     _playerRef = context.read<PlayerProvider>();
   }
 
+  void _onTopDismissDragUpdate(DragUpdateDetails details) {
+    final next = (_dismissDragOffset + details.delta.dy).clamp(0.0, 420.0);
+    if (!_isDismissDragging || (next - _dismissDragOffset).abs() >= 0.5) {
+      setState(() {
+        _isDismissDragging = true;
+        _dismissDragOffset = next;
+      });
+    }
+  }
+
+  void _onTopDismissDragEnd(DragEndDetails details) {
+    final vy = details.primaryVelocity ?? 0.0;
+    if (_dismissDragOffset >= 96.0 || vy >= 380.0) {
+      HapticFeedback.lightImpact();
+      Navigator.pop(context);
+      return;
+    }
+    setState(() {
+      _isDismissDragging = false;
+      _dismissDragOffset = 0.0;
+    });
+  }
+
+  void _onTopDismissDragCancel() {
+    if (_dismissDragOffset != 0.0 || _isDismissDragging) {
+      setState(() {
+        _isDismissDragging = false;
+        _dismissDragOffset = 0.0;
+      });
+    }
+  }
+
   void _syncLyricsClockState() {
     _playerRef?.setLyricsUiVisible(_showLyricsView);
     if (_showLyricsView) {
+      final p = _playerRef;
+      if (p != null) {
+        _smoothPosMs.value =
+            p.audioPlayer.position.inMilliseconds + p.lyricsOffsetMs;
+      }
       if (_smoothKaraokeTimer == null) {
         _startSmoothKaraokeClock();
       }
@@ -298,140 +338,190 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
       );
     }
 
-    return Scaffold(
-      backgroundColor: theme.scaffoldBgColor,
-      body: LiquidBackgroundWidget(
-        primaryColor: ambient,
-        secondaryColor: accent,
-        baseColor: theme.scaffoldBgColor,
-        imageUrl: song.highResArtUrl,
-        intensity: _showLyricsView ? 0.64 : 0.54,
-        child: SafeArea(
-          child: Padding(
-            padding: theme.playerHorizontalPadding,
-            child: Column(
-              children: [
-                // Top Drag Pill Handle
-                Center(
-                  child: Container(
-                    margin: const EdgeInsets.only(top: 2, bottom: 4),
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: theme.dividerColor,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
-                ),
+    final dragCornerRadius = (_dismissDragOffset / 6.0).clamp(0.0, 28.0);
+    final dragScale = (1.0 - (_dismissDragOffset / 2400.0)).clamp(0.94, 1.0);
 
-                // Apple Music Ultra-Clean Top Bar (No bulky Musik|Lirik pill!)
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.center,
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: AnimatedContainer(
+        duration: _isDismissDragging
+            ? Duration.zero
+            : const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        transform: Matrix4.identity()
+          ..translate(0.0, _dismissDragOffset)
+          ..scale(dragScale, dragScale),
+        transformAlignment: Alignment.topCenter,
+        child: ClipRRect(
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(dragCornerRadius),
+          ),
+          child: LiquidBackgroundWidget(
+            primaryColor: ambient,
+            secondaryColor: accent,
+            baseColor: theme.scaffoldBgColor,
+            imageUrl: song.highResArtUrl,
+            intensity: _showLyricsView ? 0.64 : 0.54,
+            child: SafeArea(
+              child: Padding(
+                padding: theme.playerHorizontalPadding,
+                child: Column(
                   children: [
-                    IosSpringButton(
-                      borderRadius: 20,
-                      onTap: () {
-                        if (_showLyricsView) {
-                          setState(() => _showLyricsView = false);
-                        } else {
-                          Navigator.pop(context);
-                        }
-                      },
-                      child: SizedBox(
-                        width: 40,
-                        height: 40,
-                        child: Icon(
-                          _showLyricsView
-                              ? Icons.arrow_back_ios_new_rounded
-                              : Icons.keyboard_arrow_down_rounded,
-                          color: theme.textPrimary,
-                          size: _showLyricsView ? 19 : 28,
-                        ),
-                      ),
-                    ),
-                    Expanded(
+                    // Interactive Top Drag Handle + Header Bar (Pull down anywhere here to exit!)
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onVerticalDragUpdate: _onTopDismissDragUpdate,
+                      onVerticalDragEnd: _onTopDismissDragEnd,
+                      onVerticalDragCancel: _onTopDismissDragCancel,
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            _showLyricsView
-                                ? 'LIRIK'
-                                : (player.contextName.isNotEmpty
-                                    ? player.contextName.toUpperCase()
-                                    : 'SEDANG DIPUTAR'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: theme.textMuted,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1.1,
-                            ),
-                          ),
-                          if (_showLyricsView &&
-                              (player.currentLyrics?.hasMultipleSingers ??
-                                  false)) ...[
-                            const SizedBox(height: 1),
-                            Text(
-                              'Mode Duet • 2 Sisi',
-                              style: TextStyle(
-                                color: theme.accentText,
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
+                          Center(
+                            child: Container(
+                              margin: const EdgeInsets.only(top: 4, bottom: 6),
+                              width: 40,
+                              height: 4.5,
+                              decoration: BoxDecoration(
+                                color: _isDismissDragging
+                                    ? accent
+                                    : theme.dividerColor.withOpacity(0.95),
+                                borderRadius: BorderRadius.circular(4),
                               ),
                             ),
-                          ],
+                          ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              IosSpringButton(
+                                borderRadius: 20,
+                                onTap: () {
+                                  if (_showLyricsView) {
+                                    setState(() => _showLyricsView = false);
+                                  } else {
+                                    Navigator.pop(context);
+                                  }
+                                },
+                                child: SizedBox(
+                                  width: 40,
+                                  height: 40,
+                                  child: Icon(
+                                    _showLyricsView
+                                        ? Icons.arrow_back_ios_new_rounded
+                                        : Icons.keyboard_arrow_down_rounded,
+                                    color: theme.textPrimary,
+                                    size: _showLyricsView ? 19 : 28,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      _showLyricsView
+                                          ? 'LIRIK'
+                                          : (player.contextName.isNotEmpty
+                                              ? player.contextName.toUpperCase()
+                                              : 'SEDANG DIPUTAR'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: theme.textMuted,
+                                        fontSize: 10.2,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 1.15,
+                                      ),
+                                    ),
+                                    if (!_showLyricsView &&
+                                        player
+                                            .activeAudioFormatBadge.isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 1.5),
+                                        child: Text(
+                                          player.activeAudioFormatBadge,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: theme.accentText
+                                                .withOpacity(0.86),
+                                            fontSize: 9.6,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: 0.2,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              IosSpringButton(
+                                borderRadius: 20,
+                                onTap: () => showSongActionSheet(
+                                  context,
+                                  song: song,
+                                ),
+                                child: SizedBox(
+                                  width: 40,
+                                  height: 40,
+                                  child: Icon(
+                                    Icons.more_horiz_rounded,
+                                    color: theme.textPrimary,
+                                    size: 24,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ],
                       ),
                     ),
-                    IosSpringButton(
-                      borderRadius: 20,
-                      onTap: () => showSongActionSheet(
-                        context,
-                        song: song,
-                      ),
-                      child: SizedBox(
-                        width: 40,
-                        height: 40,
-                        child: Icon(
-                          Icons.more_horiz_rounded,
-                          color: theme.textPrimary,
-                          size: 24,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                SizedBox(height: 4 * theme.playerSpacingFactor),
+                    SizedBox(height: 6 * theme.playerSpacingFactor),
 
-                // Main Centerpiece: Synced Lyrics View OR Spacious Apple Music Artwork/Vinyl
-                Expanded(
-                  child: AnimatedSwitcher(
-                    duration: theme.animDuration(260),
-                    child: _showLyricsView
-                        ? _buildBitChordLyricsView(
-                            song.videoId,
-                            player,
-                            theme,
-                            accent,
-                          )
-                        : GestureDetector(
-                            key: const ValueKey('artwork_or_vinyl_view'),
-                            behavior: HitTestBehavior.translucent,
-                            onVerticalDragEnd: (details) {
-                              if ((details.primaryVelocity ?? 0) < -260) {
-                                setState(() {
-                                  _showLyricsView = true;
-                                  _userScrollingLyrics = false;
-                                  _lastScrolledLyricIdx = -99;
-                                });
-                              } else if ((details.primaryVelocity ?? 0) > 340) {
-                                Navigator.pop(context);
-                              }
-                            },
-                            onHorizontalDragEnd: (details) {
+                    // Main Centerpiece: Synced Lyrics View OR Spacious Apple Music Artwork/Vinyl
+                    Expanded(
+                      child: AnimatedSwitcher(
+                        duration: theme.animDuration(260),
+                        child: _showLyricsView
+                            ? _buildBitChordLyricsView(
+                                song.videoId,
+                                player,
+                                theme,
+                                accent,
+                              )
+                            : GestureDetector(
+                                key: const ValueKey('artwork_or_vinyl_view'),
+                                behavior: HitTestBehavior.translucent,
+                                onVerticalDragStart: (_) {
+                                  _artDragCumulativeDy = 0.0;
+                                },
+                                onVerticalDragUpdate: (d) {
+                                  _artDragCumulativeDy += d.delta.dy;
+                                  if (_artDragCumulativeDy > 0) {
+                                    _onTopDismissDragUpdate(d);
+                                  }
+                                },
+                                onVerticalDragEnd: (details) {
+                                  final vy = details.primaryVelocity ?? 0.0;
+                                  if (_dismissDragOffset > 0) {
+                                    _onTopDismissDragEnd(details);
+                                    return;
+                                  }
+                                  if (vy < -260 || _artDragCumulativeDy < -65) {
+                                    HapticFeedback.selectionClick();
+                                    setState(() {
+                                      _showLyricsView = true;
+                                      _userScrollingLyrics = false;
+                                      _lastScrolledLyricIdx = -99;
+                                    });
+                                  } else if (vy > 340) {
+                                    HapticFeedback.lightImpact();
+                                    Navigator.pop(context);
+                                  }
+                                },
+                                onVerticalDragCancel: _onTopDismissDragCancel,
+                                onHorizontalDragEnd: (details) {
                               final vx = details.primaryVelocity ?? 0;
                               if (vx < -300) {
                                 player.playNext();
@@ -1206,11 +1296,14 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
                 // Apple Music Minimalist Bottom Floating Icon Bar
                 utilityDock,
+                const SizedBox(height: 4),
                 ],
               ],
             ),
           ),
         ),
+      ),
+      ),
       ),
     );
   }
@@ -1315,13 +1408,27 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             ],
             if (lyrics != null && lyrics.shouldShowTranslation) ...[
               IosGlassIconButton(
-                icon: Icons.translate_rounded,
+                icon: player.isTranslatingLyrics
+                    ? Icons.hourglass_top_rounded
+                    : Icons.translate_rounded,
                 size: 36,
                 iconSize: 17,
                 activeColor: accent,
                 isActive: player.showTranslation,
                 tooltip: 'Terjemahan Indonesia',
-                onTap: () => player.toggleTranslationDisplay(),
+                onTap: () async {
+                  final ok = await player.toggleTranslationDisplay();
+                  if (!ok && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        duration: Duration(seconds: 2),
+                        content: Text(
+                          'Terjemahan gagal dimuat. Periksa koneksi lalu ketuk ulang.',
+                        ),
+                      ),
+                    );
+                  }
+                },
               ),
               const SizedBox(width: 8),
             ],
@@ -1501,7 +1608,12 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
   }) {
     final hasActiveAudioTool = player.hasCustomSpeedOrPitch ||
         player.eqEnabled ||
-        player.hasActiveSleepTimer;
+        player.reverbPreset > 0 ||
+        player.stereoBalance.abs() >= 0.04 ||
+        player.hasActiveSleepTimer ||
+        player.isAbLoopActive ||
+        player.skipSilenceEnabled ||
+        player.loudnessNormEnabled;
     final isBrutal = theme.isNeoBrutalism;
     final isIpod = theme.isClassicIpod;
     final dividerCol = theme.isLightCanvas
@@ -1733,22 +1845,37 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     required Color accent,
     required dynamic song,
   }) {
+    player.refreshNetworkQuality();
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Consumer2<PlayerProvider, LibraryProvider>(
-        builder: (_, p, lib, __) {
+      builder: (ctx) => Consumer3<PlayerProvider, LibraryProvider, ThemeProvider>(
+        builder: (_, p, lib, liveTheme, __) {
           final isDl = lib.isDownloaded(song.videoId);
           final dlProg = lib.activeDownloadProgress[song.videoId];
-          final isBrutal = theme.isNeoBrutalism;
-          final isIpod = theme.isClassicIpod;
+          final isBrutal = liveTheme.isNeoBrutalism;
+          final isIpod = liveTheme.isClassicIpod;
+          final liveAccent = liveTheme.accentColor;
           final activeTint = isIpod
               ? const Color(0xFF2563EB)
-              : (theme.isLightCanvas ? theme.accentText : accent);
-          final maxSheetH = MediaQuery.of(ctx).size.height * 0.85;
+              : (liveTheme.isLightCanvas ? liveTheme.accentText : liveAccent);
+          final onActiveTint = activeTint.computeLuminance() > 0.45
+              ? const Color(0xFF111111)
+              : Colors.white;
+          final maxSheetH = MediaQuery.of(ctx).size.height * 0.86;
           final bookmarks = p.bookmarksForSong(song.videoId);
           final curPos = p.audioPlayer.position;
+          final hasAnyDsp = p.eqEnabled ||
+              p.reverbPreset > 0 ||
+              p.stereoBalance.abs() >= 0.04;
+          final dspSummary = p.eqEnabled
+              ? p.selectedEqPresetName
+              : (p.reverbPreset > 0
+                  ? p.reverbPresetLabel
+                  : (p.stereoBalance.abs() >= 0.04
+                      ? 'Balance L/R'
+                      : 'Mati'));
 
           Widget sectionCard({
             required Widget child,
@@ -2141,11 +2268,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                           quickTile(
                             icon: Icons.equalizer_rounded,
                             title: 'Equalizer DSP',
-                            status: p.eqEnabled
-                                ? p.selectedEqPresetName
-                                : 'Mati',
-                            active: p.eqEnabled,
+                            status: dspSummary,
+                            active: hasAnyDsp,
                             onTap: () {
+                              p.refreshDspStatus();
                               p.refreshSystemMonoAudio();
                               Navigator.pop(ctx);
                               showModalBottomSheet(
@@ -2207,6 +2333,108 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                             },
                           ),
                         ],
+                      ),
+                      const SizedBox(height: 12),
+
+                      // 1.5) Quick Audio Quality Selector (Auto / Rendah / Standar / Tinggi / Lossless)
+                      sectionCard(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.high_quality_rounded,
+                                  color: activeTint,
+                                  size: 17,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Kualitas Streaming',
+                                    style: GoogleFonts.plusJakartaSans(
+                                      color: liveTheme.textPrimary,
+                                      fontSize: 13.4,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  p.audioQualityTier == 'auto'
+                                      ? p.autoQualitySummaryLabel
+                                      : p.activeQualityLabel,
+                                  style: TextStyle(
+                                    color: activeTint,
+                                    fontSize: 11.2,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 9),
+                            Row(
+                              children: [
+                                for (final opt in const [
+                                  ('auto', 'Auto'),
+                                  ('low', 'Rendah'),
+                                  ('standard', '128k'),
+                                  ('high', 'Tinggi'),
+                                  ('lossless', 'FLAC'),
+                                ])
+                                  Expanded(
+                                    child: Padding(
+                                      padding: EdgeInsets.only(
+                                        right: opt.$1 == 'lossless' ? 0 : 5,
+                                      ),
+                                      child: GestureDetector(
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          p.setAudioQualityTier(opt.$1);
+                                        },
+                                        child: AnimatedContainer(
+                                          duration: const Duration(
+                                            milliseconds: 160,
+                                          ),
+                                          height: 31,
+                                          alignment: Alignment.center,
+                                          decoration: BoxDecoration(
+                                            color: p.audioQualityTier == opt.$1
+                                                ? activeTint
+                                                : liveTheme.subtleFill,
+                                            borderRadius: BorderRadius.circular(
+                                              isBrutal ? 9 : 10,
+                                            ),
+                                            border: isBrutal &&
+                                                    p.audioQualityTier == opt.$1
+                                                ? Border.all(
+                                                    color: liveTheme
+                                                        .brutalBorderColor,
+                                                    width: 1.5,
+                                                  )
+                                                : null,
+                                          ),
+                                          child: Text(
+                                            opt.$2,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color:
+                                                  p.audioQualityTier == opt.$1
+                                                      ? onActiveTint
+                                                      : liveTheme.textSecondary,
+                                              fontSize: 11.0,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                       const SizedBox(height: 12),
 
@@ -2668,11 +2896,56 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         ),
       );
     }
-    if (lyrics == null || lyrics.lines.isEmpty) {
+    if (lyrics == null ||
+        lyrics.lines.isEmpty ||
+        (lyrics.lines.length == 1 && lyrics.sourceName == 'Instrumental')) {
       return Center(
-        child: Text(
-          '♪ Instrumental / Lirik belum tersedia ♪',
-          style: TextStyle(color: theme.textMuted, fontSize: 15),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.music_note_rounded,
+                size: 38,
+                color: theme.textMuted.withOpacity(0.65),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Lirik belum ditemukan untuk lagu ini',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.plusJakartaSans(
+                  color: theme.textSecondary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                'Mungkin instrumental atau koneksi tadi sempat terputus.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: theme.textMuted,
+                  fontSize: 12.2,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 16),
+              IosGlassPillButton(
+                icon: Icons.refresh_rounded,
+                label: 'Muat Ulang Lirik',
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                activeColor: accent,
+                isActive: true,
+                fontSize: 12.4,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  player.retryLoadLyrics();
+                },
+              ),
+            ],
+          ),
         ),
       );
     }

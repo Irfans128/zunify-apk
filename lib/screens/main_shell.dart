@@ -399,6 +399,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       onTap: () {
         Navigator.of(context).push(
           PageRouteBuilder(
+            opaque: false,
+            barrierColor: Colors.black.withOpacity(0.38),
             transitionDuration: theme.animDuration(380),
             reverseTransitionDuration: theme.animDuration(300),
             pageBuilder: (_, __, ___) => const NowPlayingScreen(),

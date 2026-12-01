@@ -358,24 +358,134 @@ class SettingsScreen extends StatelessWidget {
                       ),
                       const Spacer(),
                       Text(
-                        player.audioQualityTier == 'lossless'
-                            ? 'FLAC Hi-Fi'
-                            : (player.audioQualityTier == 'high'
-                                ? 'AAC Tinggi'
-                                : (player.audioQualityTier == 'standard'
-                                    ? 'Standar'
-                                    : 'Hemat Data')),
+                        player.audioQualityTier == 'auto'
+                            ? player.autoQualitySummaryLabel
+                            : (player.audioQualityTier == 'lossless'
+                                ? 'FLAC Hi-Fi'
+                                : (player.audioQualityTier == 'high'
+                                    ? 'AAC Tinggi'
+                                    : (player.audioQualityTier == 'standard'
+                                        ? 'Standar'
+                                        : 'Hemat Data'))),
                         style: TextStyle(
                           color: theme.isClassicIpod
                               ? const Color(0xFF2563EB)
                               : theme.accentText,
-                          fontSize: 11.4,
+                          fontSize: 11.2,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 10),
+                  // Featured Auto Adaptive Network Quality Pill (Capped at Tinggi AAC+, Lossless manual)
+                  Builder(
+                    builder: (_) {
+                      final isAuto = player.audioQualityTier == 'auto';
+                      final qAccent = theme.isClassicIpod
+                          ? const Color(0xFF2563EB)
+                          : accent;
+                      final onQAccent = qAccent.computeLuminance() > 0.45
+                          ? const Color(0xFF111111)
+                          : Colors.white;
+                      return IosSpringButton(
+                        borderRadius: isBrutal ? 10 : 14,
+                        onTap: () => player.setAudioQualityTier('auto'),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: isBrutal
+                              ? BoxDecoration(
+                                  color: isAuto ? qAccent : theme.cardBgColor,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: theme.brutalBorderColor,
+                                    width: isAuto ? 2.2 : 1.7,
+                                  ),
+                                  boxShadow: isAuto
+                                      ? [
+                                          BoxShadow(
+                                            color: theme.brutalShadowColor,
+                                            blurRadius: 0,
+                                            offset: const Offset(2.5, 2.5),
+                                          ),
+                                        ]
+                                      : null,
+                                )
+                              : BoxDecoration(
+                                  color: isAuto
+                                      ? qAccent
+                                      : (theme.isClassicIpod
+                                          ? const Color(0xFFE3E9F0)
+                                          : Colors.white.withOpacity(0.06)),
+                                  borderRadius: BorderRadius.circular(
+                                    theme.isClassicIpod ? 11 : 14,
+                                  ),
+                                  border: Border.all(
+                                    color: isAuto
+                                        ? qAccent
+                                        : (theme.isClassicIpod
+                                            ? const Color(0xFFC3CCD6)
+                                            : Colors.white12),
+                                    width: 1.1,
+                                  ),
+                                ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.auto_awesome_rounded,
+                                size: 17,
+                                color: isAuto ? onQAccent : qAccent,
+                              ),
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Auto (Sesuai Jaringan)',
+                                      style: TextStyle(
+                                        color: isAuto
+                                            ? onQAccent
+                                            : theme.textPrimary,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 12.6,
+                                      ),
+                                    ),
+                                    Text(
+                                      isAuto
+                                          ? 'Aktif: ${player.networkQualityLabel} → ${player.effectiveQualityTier == 'high' ? 'Tinggi (AAC+)' : (player.effectiveQualityTier == 'standard' ? 'Standar (128k)' : 'Rendah (64k)')}'
+                                          : 'Otomatis atur Tinggi / Standar / Rendah sesuai sinyal',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: isAuto
+                                            ? onQAccent.withOpacity(0.80)
+                                            : theme.textMuted,
+                                        fontSize: 10.4,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (isAuto)
+                                Icon(
+                                  Icons.check_circle_rounded,
+                                  size: 18,
+                                  color: onQAccent,
+                                ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       _buildQualityOption(
@@ -425,9 +535,11 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    player.audioQualityTier == 'lossless'
-                        ? 'Prioritas FLAC 16/24-bit (otomatis fallback YT Music Tinggi bila tidak tersedia).'
-                        : 'Unduhan offline otomatis menggunakan kualitas tinggi terbaik.',
+                    player.audioQualityTier == 'auto'
+                        ? 'Auto adaptif hingga Tinggi (AAC+) saat Wi-Fi/5G kencang & hemat data saat sinyal lemah. Lossless tetap manual.'
+                        : (player.audioQualityTier == 'lossless'
+                            ? 'Prioritas FLAC 16/24-bit (otomatis fallback YT Music Tinggi bila tidak tersedia).'
+                            : 'Unduhan offline otomatis menggunakan kualitas tinggi terbaik.'),
                     style: TextStyle(
                       color: theme.textMuted,
                       fontSize: 11.0,
@@ -455,9 +567,12 @@ class SettingsScreen extends StatelessWidget {
                     title: 'Equalizer DSP',
                     valueText: player.eqEnabled
                         ? player.selectedEqPresetName
-                        : 'Off',
+                        : (player.reverbPreset > 0
+                            ? player.reverbPresetLabel
+                            : 'Off'),
                     theme: theme,
                     onTap: () {
+                      player.refreshDspStatus();
                       player.refreshSystemMonoAudio();
                       showModalBottomSheet(
                         context: context,
@@ -496,15 +611,6 @@ class SettingsScreen extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
               child: Column(
                 children: [
-                  _menuTile(
-                    icon: Icons.widgets_rounded,
-                    iconBg: const Color(0xFF3B82F6),
-                    title: 'Widget Layar Utama',
-                    valueText: '3 Tema',
-                    theme: theme,
-                    onTap: () => _openWidgetGuideSheet(context),
-                  ),
-                  _menuDivider(theme),
                   _menuTile(
                     icon: Icons.new_releases_rounded,
                     iconBg: const Color(0xFF8B5CF6),
@@ -1408,112 +1514,6 @@ class SettingsScreen extends StatelessWidget {
                     ],
                   );
                 },
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  void _openWidgetGuideSheet(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (_) => Consumer<ThemeProvider>(
-        builder: (ctx, theme, __) {
-          final accent = theme.isClassicIpod
-              ? const Color(0xFF2563EB)
-              : theme.accentColor;
-          final activeThemeLabel = theme.isClassicIpod
-              ? 'Classic iPod'
-              : (theme.isNeoBrutalism ? 'Neo-Brutalism' : 'Liquid Glass');
-          return ZunifySheetContainer(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
-            child: SafeArea(
-              top: false,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _sheetHandle(theme),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Widget Layar Utama',
-                    style: GoogleFonts.plusJakartaSans(
-                      color: theme.textPrimary,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Zunify menyediakan widget pemutar musik di layar utama HP yang tampilannya otomatis mengikuti tema aktif ($activeThemeLabel).',
-                    style: TextStyle(
-                      color: theme.textSecondary,
-                      fontSize: 12.5,
-                      height: 1.4,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(13),
-                    decoration: BoxDecoration(
-                      color: theme.subtleFill,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: theme.dividerColor),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Cara Memasang:',
-                          style: TextStyle(
-                            color: theme.textPrimary,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          '1. Tekan & tahan ruang kosong di layar utama HP.\n'
-                          '2. Pilih menu "Widget".\n'
-                          '3. Cari "Zunify" lalu seret ke layar utama.',
-                          style: TextStyle(
-                            color: theme.textSecondary,
-                            fontSize: 12.2,
-                            height: 1.45,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  IosSpringButton(
-                    borderRadius: 16,
-                    onTap: () => Navigator.pop(ctx),
-                    child: Container(
-                      width: double.infinity,
-                      height: 44,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: accent,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Text(
-                        'Mengerti',
-                        style: TextStyle(
-                          color: accent.computeLuminance() > 0.45
-                              ? const Color(0xFF111111)
-                              : Colors.white,
-                          fontSize: 13.4,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
               ),
             ),
           );

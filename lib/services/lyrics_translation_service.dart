@@ -60,11 +60,58 @@ class LyricsTranslationService {
     'namamu', 'senyummu', 'dirinya', 'tentang', 'harus', 'tapi', 'namun',
   };
 
-  String _cleanSongTitle(String raw) {
-    return raw
+  String _normalizeForMatch(String input) {
+    return input
+        .toLowerCase()
+        .replaceAll(RegExp(r"[’'`´]"), '')
+        .replaceAll(
+          RegExp(r'[^a-z0-9\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0400-\u04FF\s]'),
+          ' ',
+        )
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  bool _titlesLooselyMatch(String target, String candidate) {
+    final a = _normalizeForMatch(target);
+    final b = _normalizeForMatch(candidate);
+    if (a.isEmpty || b.isEmpty) return true;
+    if (a == b || a.contains(b) || b.contains(a)) return true;
+    final aTokens = a.split(' ').where((w) => w.length >= 2).toSet();
+    final bTokens = b.split(' ').where((w) => w.length >= 2).toSet();
+    if (aTokens.isEmpty || bTokens.isEmpty) return true;
+    final overlap = aTokens.intersection(bTokens).length;
+    final denom = aTokens.length < bTokens.length ? aTokens.length : bTokens.length;
+    return denom > 0 && (overlap / denom) >= 0.55;
+  }
+
+  String _cleanSongTitle(String raw, {String? artist}) {
+    String working = raw.trim();
+    // Handle YouTube-style "Artist - Song Title" without deleting the song title!
+    if (working.contains(' - ')) {
+      final parts = working.split(' - ');
+      if (parts.length >= 2) {
+        final leftNorm = _normalizeForMatch(parts.first);
+        final artistNorm = _normalizeForMatch(artist ?? '');
+        if (artistNorm.isNotEmpty &&
+            leftNorm.isNotEmpty &&
+            (leftNorm.contains(artistNorm) || artistNorm.contains(leftNorm))) {
+          working = parts.sublist(1).join(' - ').trim();
+        } else {
+          final tail = parts.sublist(1).join(' - ').toLowerCase();
+          if (RegExp(
+            r'\b(official|video|lyric|lirik|audio|mv|remaster|live|acoustic|akustik|version|versi|ost|from|single|edit|mix|remix|feat|ft|sped|slowed)\b',
+          ).hasMatch(tail)) {
+            working = parts.first.trim();
+          }
+        }
+      }
+    }
+
+    return working
         .replaceAll(
           RegExp(
-            r'\s*[\(\[][^)\]]*(official|video|lyric|lirik|audio|mv|visualizer|remaster|live|hd|4k|karaoke|feat\.?|ft\.?|with\s)[^)\]]*[\)\]]',
+            r'\s*[\(\[][^)\]]*(official|video|lyric|lirik|audio|mv|visualizer|remaster|live|hd|4k|karaoke|feat\.?|ft\.?|with\s|from\s|ost\b|sped\s*up|slowed)[^)\]]*[\)\]]',
             caseSensitive: false,
           ),
           '',
@@ -73,14 +120,16 @@ class LyricsTranslationService {
           RegExp(r'\s+(?:feat\.?|ft\.?)\s+.*$', caseSensitive: false),
           '',
         )
-        .replaceAll(RegExp(r'\s+-\s+.*$'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
   }
 
   String _cleanArtistName(String raw) {
     return raw
         .replaceAll(RegExp(r'\s*-\s*Topic$', caseSensitive: false), '')
-        .replaceAll(RegExp(r'\s*(feat\.|ft\.|&|,).*$', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s*VEVO$', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s*(feat\.|ft\.|&|,|\bx\b).*$', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
   }
 
@@ -107,7 +156,7 @@ class LyricsTranslationService {
 
     final firstSec = vocalLines.first.timestamp.inMilliseconds / 1000.0;
     final lastSec = vocalLines.last.timestamp.inMilliseconds / 1000.0;
-    if (lastSec - firstSec < 20.0) return -600.0;
+    if (lastSec - firstSec < 12.0 && vocalLines.length > 4) return -600.0;
 
     // 1. Declared duration accuracy
     if (targetDurationSec > 30 && declaredDurationSec > 30) {
@@ -164,64 +213,93 @@ class LyricsTranslationService {
     return score;
   }
 
-  /// Fetches the most accurate synced lyrics by racing SimpMusic, LRCLIB, and BetterLyrics
+  /// Fetches the most accurate synced lyrics by racing all 7 providers (including
+  /// SimpMusic, LRCLIB, LyricsPlus, LrcRed, BetterLyrics, NetEase, and YT Music MPLYt)
   /// in parallel and picking the candidate that best fits the song's duration & intro structure.
-  Future<SyncedLyrics> fetchRawLyricsInstant(ZunifySong song) async {
-    final cached = _memoryLyricsCache[song.videoId];
-    if (cached != null && cached.lines.length > 1) {
-      return cached;
+  Future<SyncedLyrics> fetchRawLyricsInstant(
+    ZunifySong song, {
+    bool forceRefresh = false,
+  }) async {
+    if (forceRefresh) {
+      _memoryLyricsCache.remove(song.videoId);
+      _providerOptionsCache.remove(song.videoId);
+    } else {
+      final cached = _memoryLyricsCache[song.videoId];
+      if (cached != null && cached.lines.length > 1) {
+        return cached;
+      }
     }
 
-    final cleanTitle = _cleanSongTitle(song.title);
     final cleanArtist = _cleanArtistName(song.artist);
+    final cleanTitle = _cleanSongTitle(song.title, artist: cleanArtist);
+    final effectiveTitle = cleanTitle.isNotEmpty ? cleanTitle : song.title;
+    final effectiveArtist = cleanArtist.isNotEmpty ? cleanArtist : song.artist;
 
-    // Query all 6 synced providers in parallel (SimpMusic, LRCLIB, LyricsPlus, LrcRed, BetterLyrics, NetEase)
-    final results = await Future.wait([
+    // Query ALL 7 providers in parallel (6 synced + YT Music built-in fallback)
+    final results = await Future.wait<dynamic>([
       _fetchCandidatesFromSimpMusic(song.videoId, song.durationSeconds),
       _fetchCandidatesFromLrclib(
         song,
-        cleanTitle: cleanTitle,
-        cleanArtist: cleanArtist,
+        cleanTitle: effectiveTitle,
+        cleanArtist: effectiveArtist,
       ),
       _fetchCandidateFromLyricsPlus(
         song.videoId,
-        cleanTitle.isNotEmpty ? cleanTitle : song.title,
-        cleanArtist.isNotEmpty ? cleanArtist : song.artist,
+        effectiveTitle,
+        effectiveArtist,
         song.durationSeconds,
       ),
       _fetchCandidateFromLrcRed(
         song.videoId,
-        cleanTitle.isNotEmpty ? cleanTitle : song.title,
-        cleanArtist.isNotEmpty ? cleanArtist : song.artist,
+        effectiveTitle,
+        effectiveArtist,
         song.durationSeconds,
       ),
       _fetchCandidateFromBetterLyrics(
         song.videoId,
-        cleanTitle.isNotEmpty ? cleanTitle : song.title,
-        cleanArtist.isNotEmpty ? cleanArtist : song.artist,
+        effectiveTitle,
+        effectiveArtist,
         song.durationSeconds,
       ),
       _fetchCandidatesFromNetEase(
         song.videoId,
-        cleanTitle.isNotEmpty ? cleanTitle : song.title,
-        cleanArtist.isNotEmpty ? cleanArtist : song.artist,
+        effectiveTitle,
+        effectiveArtist,
         song.durationSeconds,
       ),
+      _fetchFromYouTubeMusicMplyt(song),
     ]);
 
     final allCandidates = <_ScoredLyricsCandidate>[
-      ...results[0],
-      ...results[1],
-      ...results[2],
-      ...results[3],
-      ...results[4],
-      ...results[5],
+      ...(results[0] as List<_ScoredLyricsCandidate>),
+      ...(results[1] as List<_ScoredLyricsCandidate>),
+      ...(results[2] as List<_ScoredLyricsCandidate>),
+      ...(results[3] as List<_ScoredLyricsCandidate>),
+      ...(results[4] as List<_ScoredLyricsCandidate>),
+      ...(results[5] as List<_ScoredLyricsCandidate>),
     ];
+
+    final ytmResult = results[6] as SyncedLyrics?;
+    if (ytmResult != null && ytmResult.lines.length > 1) {
+      allCandidates.add(
+        _ScoredLyricsCandidate(
+          lyrics: ytmResult,
+          score: _scoreLyricsCandidate(
+            lines: ytmResult.lines,
+            isSynced: ytmResult.isSynced,
+            declaredDurationSec: song.durationSeconds,
+            targetDurationSec: song.durationSeconds,
+            providerBonus: 1.0,
+          ),
+          declaredDurationSec: song.durationSeconds,
+        ),
+      );
+    }
 
     if (allCandidates.isNotEmpty) {
       allCandidates.sort((a, b) => b.score.compareTo(a.score));
 
-      // Store top candidate per unique provider for BitChord's "Pilih Penyedia Lirik" switcher
+      // Store top candidate per unique provider for "Pilih Penyedia Lirik" switcher
       final seenProviders = <String>{};
       final providerList = <SyncedLyrics>[];
       for (final c in allCandidates) {
@@ -233,7 +311,9 @@ class LyricsTranslationService {
                   isSynced: true,
                   isOriginalIndonesian: c.lyrics.isOriginalIndonesian,
                   lines: c.lyrics.lines,
-                  sourceName: '${c.lyrics.sourceName} (Auto)',
+                  sourceName: c.lyrics.sourceName.contains('YouTube Music')
+                      ? c.lyrics.sourceName
+                      : '${c.lyrics.sourceName} (Auto)',
                 ),
           declaredDurationSec: c.declaredDurationSec,
           targetDurationSec: song.durationSeconds,
@@ -250,21 +330,6 @@ class LyricsTranslationService {
       final aligned = providerList.first;
       _cacheLyrics(song.videoId, aligned);
       return aligned;
-    }
-
-    // 4. Fallback to YouTube Music Official Built-in Lyrics (`MPLYt_...` tab)
-    final ytmResult = await _fetchFromYouTubeMusicMplyt(song);
-    if (ytmResult != null) {
-      final syncedYtm = SyncedLyrics(
-        videoId: ytmResult.videoId,
-        isSynced: true,
-        isOriginalIndonesian: ytmResult.isOriginalIndonesian,
-        lines: ytmResult.lines,
-        sourceName: ytmResult.sourceName,
-      );
-      _providerOptionsCache[song.videoId] = [syncedYtm];
-      _cacheLyrics(song.videoId, syncedYtm);
-      return syncedYtm;
     }
 
     return _emptyFallback(song.videoId);
@@ -352,6 +417,14 @@ class LyricsTranslationService {
       return rawLyrics;
     }
 
+    // If all providers cooled down from a transient blip, give a fresh attempt on user tap!
+    if (_isTranslateProviderCoolingDown('google_gtx') &&
+        _isTranslateProviderCoolingDown('google_c5') &&
+        _isTranslateProviderCoolingDown('mymemory') &&
+        _isTranslateProviderCoolingDown('lingva')) {
+      _translateCooldownUntil.clear();
+    }
+
     final simpTrans = await _trySimpMusicTranslation(rawLyrics);
     if (simpTrans != null) {
       _cacheLyrics(rawLyrics.videoId, simpTrans);
@@ -415,13 +488,12 @@ class LyricsTranslationService {
 
       Map<String, dynamic>? bestHit;
       int bestDiff = 999999;
-      final tLower = title.toLowerCase();
-      for (final h in hits.take(5)) {
+      for (final h in hits.take(6)) {
         if (h is! Map<String, dynamic>) continue;
         final isrc = h['isrc']?.toString() ?? '';
         if (isrc.isEmpty) continue;
-        final hTitle = h['title']?.toString().toLowerCase() ?? '';
-        if (!hTitle.contains(tLower) && !tLower.contains(hTitle)) continue;
+        final hTitle = h['title']?.toString() ?? '';
+        if (!_titlesLooselyMatch(title, hTitle)) continue;
         final dur = ((h['duration'] as num?)?.toDouble() ?? 0).round();
         final diff =
             totalDurationSec > 0 && dur > 0 ? (dur - totalDurationSec).abs() : 0;
@@ -1159,38 +1231,48 @@ class LyricsTranslationService {
           'artist_name': cleanArtist.isNotEmpty ? cleanArtist : song.artist,
         },
         {'q': '$cleanArtist $cleanTitle'.trim()},
-        {'q': cleanTitle.isNotEmpty ? cleanTitle : song.title},
+        if (cleanTitle.length >= 3)
+          {'q': cleanTitle},
       ];
 
-      List<dynamic> items = [];
-      for (final q in queries) {
-        final uri =
-            Uri.parse('$_lrclibBase/search').replace(queryParameters: q);
-        final res = await _http
-            .get(
-              uri,
-              headers: {'User-Agent': 'Zunify/2.0.0'},
-            )
-            .timeout(const Duration(seconds: 5));
-        if (res.statusCode == 200) {
-          items = jsonDecode(utf8.decode(res.bodyBytes)) as List<dynamic>;
-          if (items.isNotEmpty) break;
+      // Fire all LRCLIB query variants in parallel (cuts worst-case latency from 15s -> 4.5s!)
+      final batches = await Future.wait(
+        queries.map((q) async {
+          try {
+            final uri =
+                Uri.parse('$_lrclibBase/search').replace(queryParameters: q);
+            final res = await _http
+                .get(uri, headers: const {'User-Agent': 'Zunify/3.0.0'})
+                .timeout(const Duration(seconds: 5));
+            if (res.statusCode == 200) {
+              final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+              if (decoded is List) return decoded;
+            }
+          } catch (_) {}
+          return const <dynamic>[];
+        }),
+      );
+
+      final items = <Map<String, dynamic>>[];
+      final seenLrcIds = <String>{};
+      for (final batch in batches) {
+        for (final raw in batch) {
+          if (raw is! Map<String, dynamic>) continue;
+          final idKey = (raw['id'] ?? '${raw['trackName']}|${raw['artistName']}|${raw['duration']}').toString();
+          if (seenLrcIds.add(idKey)) {
+            items.add(raw);
+          }
         }
       }
 
       if (items.isEmpty) return candidates;
 
-      final targetTitleLower =
-          (cleanTitle.isNotEmpty ? cleanTitle : song.title).toLowerCase();
+      final targetTitle = cleanTitle.isNotEmpty ? cleanTitle : song.title;
 
-      for (final item in items.take(15)) {
-        final map = item as Map<String, dynamic>;
-        final trackName = (map['trackName']?.toString() ?? '').toLowerCase();
-        // Skip unrelated songs returned by broad search
-        if (targetTitleLower.length >= 4 &&
-            trackName.isNotEmpty &&
-            !trackName.contains(targetTitleLower) &&
-            !targetTitleLower.contains(trackName)) {
+      for (final map in items.take(20)) {
+        final trackName = map['trackName']?.toString() ?? '';
+        // Smart normalized title match (handles punctuation, apostrophes, accents)
+        if (!_titlesLooselyMatch(targetTitle, trackName)) {
           continue;
         }
 
@@ -1258,7 +1340,7 @@ class LyricsTranslationService {
       final contextPayload = {
         'client': {
           'clientName': 'WEB_REMIX',
-          'clientVersion': '1.20250101.01.00',
+          'clientVersion': '1.20250901.01.00',
           'hl': 'id',
           'gl': 'ID',
         },
@@ -1318,18 +1400,22 @@ class LyricsTranslationService {
       if (browseRes.statusCode != 200) return null;
       final browseData =
           jsonDecode(utf8.decode(browseRes.bodyBytes)) as Map<String, dynamic>;
+      String plainText = '';
       final contents = browseData['contents']?['sectionListRenderer']
           ?['contents'] as List<dynamic>?;
-      if (contents == null || contents.isEmpty) return null;
-
-      final runs = (contents.first
-              as Map<String, dynamic>)['musicDescriptionShelfRenderer']
-          ?['description']?['runs'] as List<dynamic>?;
-      if (runs == null || runs.isEmpty) return null;
-
-      final plainText = runs
-          .map((r) => (r as Map<String, dynamic>)['text']?.toString() ?? '')
-          .join();
+      if (contents != null && contents.isNotEmpty) {
+        for (final item in contents) {
+          if (item is! Map<String, dynamic>) continue;
+          final runs = item['musicDescriptionShelfRenderer']?['description']
+              ?['runs'] as List<dynamic>?;
+          if (runs != null && runs.isNotEmpty) {
+            plainText = runs
+                .map((r) => (r as Map<String, dynamic>)['text']?.toString() ?? '')
+                .join();
+            if (plainText.trim().isNotEmpty) break;
+          }
+        }
+      }
       if (plainText.trim().isEmpty) return null;
 
       final lines = _parsePlainLines(plainText, song.durationSeconds);
@@ -1381,17 +1467,13 @@ class LyricsTranslationService {
           searchJson['result']?['songs'] as List<dynamic>? ?? const [];
       if (songs.isEmpty) return const [];
 
-      final targetTitleLower = title.toLowerCase();
       Map<String, dynamic>? picked;
       int bestDurDiff = 999999;
 
       for (final raw in songs) {
         if (raw is! Map<String, dynamic>) continue;
-        final name = (raw['name']?.toString() ?? '').toLowerCase();
-        if (targetTitleLower.length >= 3 &&
-            name.isNotEmpty &&
-            !name.contains(targetTitleLower) &&
-            !targetTitleLower.contains(name)) {
+        final name = raw['name']?.toString() ?? '';
+        if (!_titlesLooselyMatch(title, name)) {
           continue;
         }
         final durSec = (((raw['duration'] as num?)?.toInt() ?? 0) / 1000).round();

@@ -132,16 +132,34 @@ class AudioOutputService {
     } catch (_) {}
   }
 
-  Future<bool> openSystemOutputSwitcher() async {
+  /// Opens the best available native Android Media Output Switcher.
+  /// Returns mode: 'system_switcher' | 'volume_panel' | 'bluetooth_settings' | 'none'.
+  Future<String> openSystemOutputSwitcher() async {
     try {
-      final ok = await _channel.invokeMethod<bool>('openSystemOutputSwitcher');
-      // Refresh after brief delay so active route updates once user picks device
+      final raw = await _channel.invokeMethod<dynamic>('openSystemOutputSwitcher');
+      String mode = 'none';
+      if (raw is Map) {
+        final opened = raw['opened'] == true;
+        mode = opened ? (raw['mode'] ?? 'system_switcher').toString() : 'none';
+      } else if (raw == true) {
+        mode = 'system_switcher';
+      }
+      // Refresh after brief delays so active route updates once user picks device
       Future.delayed(const Duration(milliseconds: 900), () {
         unawaited(refresh());
       });
       Future.delayed(const Duration(milliseconds: 2200), () {
         unawaited(refresh());
       });
+      return mode;
+    } catch (_) {
+      return 'none';
+    }
+  }
+
+  Future<bool> openSoundSettings() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('openSoundSettings');
       return ok == true;
     } catch (_) {
       return false;

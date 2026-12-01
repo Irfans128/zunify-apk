@@ -16,7 +16,6 @@ import '../models/weekly_rapot_model.dart';
 import '../services/audio_cache_service.dart';
 import '../services/download_service.dart';
 import '../services/equalizer_service.dart';
-import '../services/home_widget_service.dart';
 import '../services/lyrics_translation_service.dart';
 import '../services/rapot_service.dart';
 import '../services/ytmusic_service.dart';
@@ -89,11 +88,15 @@ class PlayerProvider extends ChangeNotifier {
 
   bool _isLoadingTrack = false;
   bool _offlineModeEnabled = false;
-  String _audioQualityTier = 'high'; // 'low' = Rendah, 'standard' = Standar, 'high' = Tinggi
+  String _audioQualityTier = 'auto'; // 'auto', 'low', 'standard', 'high', 'lossless'
   bool _highQualityAudio = true;
-  bool _autoQualityEnabled = false;
+  bool _autoQualityEnabled = true;
   String _detectedNetworkType = 'wifi';
+  String _autoResolvedTier = 'high'; // Dynamic tier chosen by Auto: 'low' | 'standard' | 'high'
+  String _networkQualityLabel = 'Wi-Fi';
+  int _networkDownstreamKbps = 25000;
   DateTime? _lastNetCheckAt;
+  Map<String, dynamic> _dspStatus = const {};
 
   // Feature #1: True Dual-Deck Overlapping Automix Crossfade (0 = Off, 3 / 4 / 6 / 8s)
   int _crossfadeSeconds = 4;
@@ -260,9 +263,30 @@ class PlayerProvider extends ChangeNotifier {
   bool get isLoadingTrack => _isLoadingTrack;
   bool get offlineModeEnabled => _offlineModeEnabled;
   String get audioQualityTier => _audioQualityTier;
+  String get effectiveQualityTier =>
+      _audioQualityTier == 'auto' ? _autoResolvedTier : _audioQualityTier;
+  String get autoResolvedTier => _autoResolvedTier;
+  String get networkQualityLabel => _networkQualityLabel;
+  int get networkDownstreamKbps => _networkDownstreamKbps;
+  Map<String, dynamic> get dspStatus => _dspStatus;
   bool get highQualityAudio => _highQualityAudio;
-  bool get autoQualityEnabled => _autoQualityEnabled;
+  bool get autoQualityEnabled => _audioQualityTier == 'auto';
   String get detectedNetworkType => _detectedNetworkType;
+  String get autoQualitySummaryLabel =>
+      'Auto • $_networkQualityLabel → ${_tierName(_autoResolvedTier)}';
+
+  String _tierName(String tier) {
+    switch (tier) {
+      case 'low':
+        return 'Rendah';
+      case 'standard':
+        return 'Standar';
+      case 'lossless':
+        return 'Lossless';
+      default:
+        return 'Tinggi';
+    }
+  }
   int get crossfadeSeconds => _crossfadeSeconds;
   bool get isDualDeckAutomixActive => _isDualDeckOverlapping;
   bool get skipSilenceEnabled => _skipSilenceEnabled;
@@ -322,6 +346,8 @@ class PlayerProvider extends ChangeNotifier {
 
   String get activeQualityLabel {
     switch (_audioQualityTier) {
+      case 'auto':
+        return 'Auto (${_tierName(_autoResolvedTier)})';
       case 'low':
         return 'Rendah';
       case 'standard':
@@ -379,10 +405,11 @@ class PlayerProvider extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   Future<void> initPreferences() async {
     final prefs = await SharedPreferences.getInstance();
-    _audioQualityTier = prefs.getString('audio_quality_tier_v2') ?? 'high';
-    _highQualityAudio =
-        _audioQualityTier == 'high' || _audioQualityTier == 'lossless';
-    _autoQualityEnabled = prefs.getBool('auto_quality_enabled') ?? false;
+    _audioQualityTier = prefs.getString('audio_quality_tier_v2') ?? 'auto';
+    _autoQualityEnabled = _audioQualityTier == 'auto';
+    _highQualityAudio = _audioQualityTier == 'high' ||
+        _audioQualityTier == 'lossless' ||
+        _audioQualityTier == 'auto';
     _crossfadeSeconds = prefs.getInt('crossfade_seconds') ?? 4;
     _offlineModeEnabled = prefs.getBool('offline_mode_enabled') ?? false;
     _skipSilenceEnabled = prefs.getBool('skip_silence_enabled_v3') ?? false;
@@ -413,21 +440,37 @@ class PlayerProvider extends ChangeNotifier {
         });
       } catch (_) {}
     }
-    unawaited(_refreshNetworkType());
-    unawaited(_applyProAudioPrefsOnStartup());
+    unawaited(_refreshNetworkType(force: true));
     unawaited(AudioCacheService.instance.init());
 
-    // v1.6: Equalizer defaults to OFF + flat (new key so old installs reset too)
+    // Equalizer & DSP persistence (restores both named presets and Custom sliders!)
     _eqEnabled = prefs.getBool('eq_enabled_v2') ?? false;
     _selectedEqPresetName = prefs.getString('eq_preset_name_v2') ?? 'Normal';
-    final preset = EqualizerService.presets.firstWhere(
-      (p) => p.name == _selectedEqPresetName,
-      orElse: () => EqualizerService.presets.first,
-    );
-    _selectedEqPresetName = preset.name;
-    _bandLevels = List.from(preset.bandLevelsMilliBels);
-    _bassBoostStrength = preset.bassBoostStrength;
-    _virtualizerStrength = preset.virtualizerStrength;
+    if (_selectedEqPresetName == 'Custom') {
+      final savedBands = prefs.getStringList('eq_band_levels_v3');
+      if (savedBands != null && savedBands.length == 5) {
+        _bandLevels = savedBands
+            .map((s) => (int.tryParse(s) ?? 0).clamp(-1500, 1500))
+            .toList();
+      } else {
+        _bandLevels = [0, 0, 0, 0, 0];
+      }
+      _bassBoostStrength = (prefs.getInt('eq_bass_boost_v3') ?? 0).clamp(0, 1000);
+      _virtualizerStrength =
+          (prefs.getInt('eq_virtualizer_v3') ?? 0).clamp(0, 1000);
+    } else {
+      final preset = EqualizerService.presets.firstWhere(
+        (p) => p.name == _selectedEqPresetName,
+        orElse: () => EqualizerService.presets.first,
+      );
+      _selectedEqPresetName = preset.name;
+      _bandLevels = List.from(preset.bandLevelsMilliBels);
+      _bassBoostStrength = prefs.getInt('eq_bass_boost_v3') ??
+          preset.bassBoostStrength;
+      _virtualizerStrength = prefs.getInt('eq_virtualizer_v3') ??
+          preset.virtualizerStrength;
+    }
+    unawaited(_applyProAudioPrefsOnStartup());
 
     _autoplayEnabled = prefs.getBool('autoplay_enabled') ?? true;
     _showTranslation = false;
@@ -467,7 +510,6 @@ class PlayerProvider extends ChangeNotifier {
             );
           }
           unawaited(_loadLyricsForSong(_currentSong!));
-          _syncHomeWidget();
         }
       } catch (_) {}
     }
@@ -508,15 +550,63 @@ class PlayerProvider extends ChangeNotifier {
     } catch (_) {}
   }
 
+  int? get _activeSessionId => _audioPlayer.androidAudioSessionId;
+
+  Future<void> _syncAllDspToSession(int? sessionId) async {
+    if (sessionId == null || sessionId <= 0) return;
+    _dspStatus = await _equalizerService.bindAudioSession(
+      sessionId,
+      enabled: _eqEnabled,
+    );
+    for (int i = 0; i < _bandLevels.length; i++) {
+      await _equalizerService.setBandLevel(
+        i,
+        _bandLevels[i],
+        sessionId: sessionId,
+      );
+    }
+    await _equalizerService.setBassBoost(
+      _bassBoostStrength,
+      sessionId: sessionId,
+    );
+    await _equalizerService.setVirtualizer(
+      _virtualizerStrength,
+      sessionId: sessionId,
+    );
+    await _equalizerService.setEnabled(_eqEnabled, sessionId: sessionId);
+    await _equalizerService.setLoudnessEnhancer(
+      enabled: _loudnessNormEnabled,
+      gainMb: _loudnessGainMb,
+      sessionId: sessionId,
+    );
+    await _equalizerService.setReverbPreset(
+      _reverbPreset,
+      sessionId: sessionId,
+    );
+    await _equalizerService.setStereoBalance(
+      _stereoBalance,
+      sessionId: sessionId,
+    );
+    notifyListeners();
+  }
+
   Future<void> _applyProAudioPrefsOnStartup() async {
     try {
       await _deckA.setSkipSilenceEnabled(_skipSilenceEnabled);
       await _deckB.setSkipSilenceEnabled(_skipSilenceEnabled);
     } catch (_) {}
-    await _equalizerService.setLoudnessEnhancer(
-      enabled: _loudnessNormEnabled,
-      gainMb: _loudnessGainMb,
-    );
+    final sid = _activeSessionId;
+    if (sid != null && sid > 0) {
+      await _syncAllDspToSession(sid);
+    } else {
+      await _equalizerService.setLoudnessEnhancer(
+        enabled: _loudnessNormEnabled,
+        gainMb: _loudnessGainMb,
+      );
+      await _equalizerService.setReverbPreset(_reverbPreset);
+      await _equalizerService.setStereoBalance(_stereoBalance);
+    }
+    _systemMonoAudio = await _equalizerService.getSystemMonoAudio();
     _usbDacStatus = _bitPerfectDacEnabled
         ? await _equalizerService.setBitPerfectUsbDac(true)
         : await _equalizerService.getUsbDacStatus();
@@ -529,22 +619,11 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   void _bindDeckListeners(AudioPlayer deck) {
-    // Bind hardware equalizer & loudness normalizer when the active deck's audio session is ready
+    // Bind hardware equalizer, soundstage reverb, balance L/R & loudness when the active deck's session is ready
     deck.androidAudioSessionIdStream.listen((sessionId) async {
       if (!identical(deck, _audioPlayer)) return;
       if (sessionId != null && sessionId > 0) {
-        await _equalizerService.bindAudioSession(sessionId, enabled: _eqEnabled);
-        if (_eqEnabled) {
-          await _applyCurrentEqLevels();
-        } else {
-          await _equalizerService.setEnabled(false);
-        }
-        await _equalizerService.setLoudnessEnhancer(
-          enabled: _loudnessNormEnabled,
-          gainMb: _loudnessGainMb,
-        );
-        await _equalizerService.setReverbPreset(_reverbPreset);
-        await _equalizerService.setStereoBalance(_stereoBalance);
+        await _syncAllDspToSession(sessionId);
       }
     });
 
@@ -589,12 +668,8 @@ class PlayerProvider extends ChangeNotifier {
 
       if (_lastNotifiedPlaying != state.playing ||
           _lastNotifiedProcessing != state.processingState) {
-        final playStateChanged = _lastNotifiedPlaying != state.playing;
         _lastNotifiedPlaying = state.playing;
         _lastNotifiedProcessing = state.processingState;
-        if (playStateChanged) {
-          _syncHomeWidget();
-        }
         notifyListeners();
       }
     });
@@ -607,9 +682,17 @@ class PlayerProvider extends ChangeNotifier {
     if (_isLyricsUiVisible == visible) return;
     _isLyricsUiVisible = visible;
     if (visible) {
-      _updateActiveLyricLine(_audioPlayer.position);
-      if (_audioPlayer.playing) {
-        _startLyricsTicker();
+      // Auto-retry once if lyrics failed/blanked on initial track load
+      if (_currentSong != null &&
+          !_isLoadingLyrics &&
+          !_offlineModeEnabled &&
+          (_currentLyrics == null || _currentLyrics!.lines.length <= 1)) {
+        unawaited(retryLoadLyrics());
+      } else {
+        _updateActiveLyricLine(_audioPlayer.position);
+        if (_audioPlayer.playing) {
+          _startLyricsTicker();
+        }
       }
     } else {
       _stopLyricsTicker();
@@ -709,8 +792,14 @@ class PlayerProvider extends ChangeNotifier {
         formatBadge = isFlac ? 'Offline • FLAC Lossless' : 'Offline • Tinggi';
         await standby.setFilePath(offlineCopy.localFilePath!);
       } else {
-        final cachedHit =
-            await AudioCacheService.instance.getCachedTrack(nextSong.videoId);
+        if (_audioQualityTier == 'auto') {
+          await _refreshNetworkType();
+        }
+        final targetTier = effectiveQualityTier;
+        final cachedHit = await AudioCacheService.instance.getCachedTrack(
+          nextSong.videoId,
+          requestedTier: targetTier,
+        );
         if (cachedHit != null) {
           formatBadge = cachedHit.formatBadge;
           await standby.setFilePath(cachedHit.filePath);
@@ -721,9 +810,8 @@ class PlayerProvider extends ChangeNotifier {
           }
           final resolved = await _ytMusicService.resolveAudioStream(
             nextSong.videoId,
-            highQuality: _audioQualityTier == 'high' ||
-                _audioQualityTier == 'lossless',
-            qualityTier: _audioQualityTier,
+            highQuality: targetTier == 'high' || targetTier == 'lossless',
+            qualityTier: targetTier,
             song: nextSong,
             preferHiRes: _hiRes24BitEnabled,
           );
@@ -732,14 +820,18 @@ class PlayerProvider extends ChangeNotifier {
             return;
           }
           final br = resolved.bitrateKbps > 0 ? resolved.bitrateKbps : 160;
-          formatBadge = resolved.formatLabel ?? '$br kbps';
+          final baseLabel = resolved.formatLabel ?? '$br kbps';
+          formatBadge = _audioQualityTier == 'auto'
+              ? 'Auto • $baseLabel'
+              : baseLabel;
           await standby.setAudioSource(
             AudioSource.uri(resolved.url, headers: resolved.headers),
           );
           AudioCacheService.instance.cacheInBackground(
             videoId: nextSong.videoId,
             uri: resolved.url,
-            formatBadge: formatBadge,
+            formatBadge: baseLabel,
+            qualityTier: targetTier,
             headers: resolved.headers,
           );
         }
@@ -830,7 +922,6 @@ class PlayerProvider extends ChangeNotifier {
         _abLoopStart = null;
         _abLoopEnd = null;
         _activeAudioFormatBadge = nextBadge;
-        _syncHomeWidget();
         _activeLyricIndex = -1;
         _lyricsOffsetMs = 0;
         _trackPlayStartedAt = DateTime.now();
@@ -860,20 +951,10 @@ class PlayerProvider extends ChangeNotifier {
         unawaited(_libraryProvider.addToRecentlyPlayed(nextSong));
         unawaited(_persistResumeState(force: true));
 
-        // Re-bind hardware EQ & Loudness Enhancer to the newly promoted deck's audio session
+        // Re-bind ALL hardware DSP effects (EQ, Bass, 3D, Loudness, Reverb, Stereo Balance) to promoted deck!
         final nextSessionId = incomingDeck.androidAudioSessionId;
         if (nextSessionId != null && nextSessionId > 0) {
-          unawaited(
-            _equalizerService
-                .bindAudioSession(nextSessionId, enabled: _eqEnabled)
-                .then((_) async {
-              if (_eqEnabled) await _applyCurrentEqLevels();
-              await _equalizerService.setLoudnessEnhancer(
-                enabled: _loudnessNormEnabled,
-                gainMb: _loudnessGainMb,
-              );
-            }),
-          );
+          unawaited(_syncAllDspToSession(nextSessionId));
         }
         notifyListeners();
       }
@@ -998,21 +1079,48 @@ class PlayerProvider extends ChangeNotifier {
     });
   }
 
-  Future<void> _refreshNetworkType() async {
+  Future<void> _refreshNetworkType({bool force = false}) async {
     final now = DateTime.now();
-    if (_lastNetCheckAt != null &&
-        now.difference(_lastNetCheckAt!).inSeconds < 12) {
+    if (!force &&
+        _lastNetCheckAt != null &&
+        now.difference(_lastNetCheckAt!).inSeconds < 10) {
       return;
     }
     _lastNetCheckAt = now;
     try {
+      final raw = await _nativeChannel.invokeMethod<dynamic>('getNetworkQualityInfo');
+      if (raw is Map) {
+        final transport = (raw['transport'] ?? 'wifi').toString();
+        final label = (raw['label'] ?? 'Wi-Fi').toString();
+        final kbps = (raw['downstreamKbps'] as num?)?.toInt() ?? 15000;
+        final recRaw = (raw['recommendedTier'] ?? 'high').toString();
+        final rec = (recRaw == 'low' || recRaw == 'standard' || recRaw == 'high')
+            ? recRaw
+            : 'high';
+        final changed = transport != _detectedNetworkType ||
+            rec != _autoResolvedTier ||
+            label != _networkQualityLabel;
+        _detectedNetworkType = transport;
+        _networkQualityLabel = label;
+        _networkDownstreamKbps = kbps;
+        _autoResolvedTier = rec;
+        if (changed) notifyListeners();
+        return;
+      }
       final net = await _nativeChannel.invokeMethod<String>('getNetworkType');
-      if (net != null && net.isNotEmpty && net != _detectedNetworkType) {
+      if (net != null && net.isNotEmpty) {
+        final rec = net == 'wifi' ? 'high' : (net == 'cellular' ? 'standard' : 'low');
+        final changed = net != _detectedNetworkType || rec != _autoResolvedTier;
         _detectedNetworkType = net;
-        notifyListeners();
+        _networkQualityLabel = net == 'wifi' ? 'Wi-Fi' : 'Data Seluler';
+        _autoResolvedTier = rec;
+        if (changed) notifyListeners();
       }
     } catch (_) {}
   }
+
+  /// Refreshes live network status for Auto audio quality UI display.
+  Future<void> refreshNetworkQuality() => _refreshNetworkType(force: true);
 
   void _updateActiveLyricLine(Duration position) {
     final lyrics = _currentLyrics;
@@ -1045,12 +1153,13 @@ class PlayerProvider extends ChangeNotifier {
     }
   }
 
-  /// Triggered when the user taps the "Terjemahkan" button
-  Future<void> toggleTranslationDisplay() async {
+  /// Triggered when the user taps the "Terjemahkan" button.
+  /// Returns `true` when toggled/translated cleanly, `false` if online translation failed.
+  Future<bool> toggleTranslationDisplay() async {
     if (_showTranslation) {
       _showTranslation = false;
       notifyListeners();
-      return;
+      return true;
     }
 
     _showTranslation = true;
@@ -1060,7 +1169,7 @@ class PlayerProvider extends ChangeNotifier {
     if (lyrics == null ||
         lyrics.isOriginalIndonesian ||
         lyrics.lines.length <= 1) {
-      return;
+      return true;
     }
 
     final alreadyTranslated =
@@ -1072,18 +1181,22 @@ class PlayerProvider extends ChangeNotifier {
       final targetVideoId = lyrics.videoId;
       final translated =
           await _lyricsService.translateLyricsToIndonesian(lyrics);
+      bool ok = true;
       if (_currentSong?.videoId == targetVideoId) {
         _currentLyrics = translated;
         final hasAnyTranslation =
             translated.lines.any((l) => l.translatedIndoText != null);
         if (!hasAnyTranslation) {
-          // If translation failed (e.g. offline) or song confirmed Indo, turn toggle off cleanly so user can retry
+          // If translation failed (e.g. offline/rate-limit) or song confirmed Indo, reset cleanly
           _showTranslation = false;
+          ok = translated.isOriginalIndonesian;
         }
       }
       _isTranslatingLyrics = false;
       notifyListeners();
+      return ok;
     }
+    return true;
   }
 
   /// Triggered when the user taps "Cara Baca" (Romaji / Hangul / Pinyin)
@@ -1547,7 +1660,6 @@ class PlayerProvider extends ChangeNotifier {
     _abLoopEnd = null;
     _activeLyricIndex = -1;
     _lyricsOffsetMs = 0;
-    _syncHomeWidget();
     notifyListeners();
 
     if (song.highResArtUrl.isNotEmpty) {
@@ -1576,9 +1688,18 @@ class PlayerProvider extends ChangeNotifier {
       );
       _audioHandler?.updateNowPlayingMediaItem(mediaItemTag);
 
+      if (_audioQualityTier == 'auto' &&
+          (offlineCopy == null || offlineCopy.localFilePath == null)) {
+        await _refreshNetworkType();
+      }
+      final targetTier = effectiveQualityTier;
+
       final cachedHit = (offlineCopy != null && offlineCopy.localFilePath != null)
           ? null
-          : await AudioCacheService.instance.getCachedTrack(song.videoId);
+          : await AudioCacheService.instance.getCachedTrack(
+              song.videoId,
+              requestedTier: targetTier,
+            );
       if (token != _playToken) return;
 
       if (offlineCopy != null && offlineCopy.localFilePath != null) {
@@ -1588,7 +1709,9 @@ class PlayerProvider extends ChangeNotifier {
             isOfflineFlac ? 'Offline • FLAC Lossless' : 'Offline • Tinggi';
         await _audioPlayer.setFilePath(offlineCopy.localFilePath!);
       } else if (cachedHit != null) {
-        _activeAudioFormatBadge = cachedHit.formatBadge;
+        _activeAudioFormatBadge = _audioQualityTier == 'auto'
+            ? 'Auto • ${cachedHit.formatBadge}'
+            : cachedHit.formatBadge;
         await _audioPlayer.setFilePath(cachedHit.filePath);
       } else {
         if (_offlineModeEnabled) {
@@ -1598,9 +1721,8 @@ class PlayerProvider extends ChangeNotifier {
         }
         var resolvedStream = await _ytMusicService.resolveAudioStream(
           song.videoId,
-          highQuality: _audioQualityTier == 'high' ||
-              _audioQualityTier == 'lossless',
-          qualityTier: _audioQualityTier,
+          highQuality: targetTier == 'high' || targetTier == 'lossless',
+          qualityTier: targetTier,
           song: song,
           preferHiRes: _hiRes24BitEnabled,
         );
@@ -1613,10 +1735,13 @@ class PlayerProvider extends ChangeNotifier {
 
         final br = resolvedStream.bitrateKbps > 0
             ? resolvedStream.bitrateKbps
-            : (_audioQualityTier == 'high' || _audioQualityTier == 'lossless'
+            : (targetTier == 'high' || targetTier == 'lossless'
                 ? 160
-                : (_audioQualityTier == 'standard' ? 128 : 64));
-        _activeAudioFormatBadge = resolvedStream.formatLabel ?? '$br kbps';
+                : (targetTier == 'standard' ? 128 : 64));
+        final baseLabel = resolvedStream.formatLabel ?? '$br kbps';
+        _activeAudioFormatBadge = _audioQualityTier == 'auto'
+            ? 'Auto • $baseLabel'
+            : baseLabel;
 
         try {
           await _audioPlayer.setAudioSource(
@@ -1628,7 +1753,8 @@ class PlayerProvider extends ChangeNotifier {
           AudioCacheService.instance.cacheInBackground(
             videoId: song.videoId,
             uri: resolvedStream.url,
-            formatBadge: _activeAudioFormatBadge,
+            formatBadge: baseLabel,
+            qualityTier: targetTier,
             headers: resolvedStream.headers,
           );
         } catch (_) {
@@ -1682,6 +1808,12 @@ class PlayerProvider extends ChangeNotifier {
 
       if (token != _playToken) return;
 
+      // Guarantee all native DSP effects (EQ, Bass, Reverb, Balance, Loudness) bind to the live session!
+      final liveSessionId = _audioPlayer.androidAudioSessionId;
+      if (liveSessionId != null && liveSessionId > 0) {
+        unawaited(_syncAllDspToSession(liveSessionId));
+      }
+
       _isLoadingTrack = false;
       _trackPlayStartedAt = DateTime.now();
       final wasCrossfaded = _crossfadeTriggeredForCurrent || _isCrossfadingHandoff;
@@ -1729,6 +1861,7 @@ class PlayerProvider extends ChangeNotifier {
 
   void _prefetchNext() {
     if (_offlineModeEnabled) return;
+    final targetTier = effectiveQualityTier;
     // Prefetch up to 2 upcoming tracks so consecutive skips & crossfades have 0ms stream wait
     for (int offset = 1; offset <= 2; offset++) {
       if (_currentIndex + offset < _queue.length) {
@@ -1736,9 +1869,8 @@ class PlayerProvider extends ChangeNotifier {
         if (!_libraryProvider.isDownloaded(upcoming.videoId)) {
           _ytMusicService.prefetchNextSongStream(
             upcoming.videoId,
-            highQuality: _audioQualityTier == 'high' ||
-                _audioQualityTier == 'lossless',
-            qualityTier: _audioQualityTier,
+            highQuality: targetTier == 'high' || targetTier == 'lossless',
+            qualityTier: targetTier,
             song: upcoming,
             preferHiRes: _hiRes24BitEnabled,
           );
@@ -1748,7 +1880,10 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   /// Loads synced lyrics (offline cache first). Translation only on button tap.
-  Future<void> _loadLyricsForSong(ZunifySong song) async {
+  Future<void> _loadLyricsForSong(
+    ZunifySong song, {
+    bool forceRefresh = false,
+  }) async {
     _isLoadingLyrics = true;
     _isTranslatingLyrics = false;
     _showTranslation = false;
@@ -1757,15 +1892,17 @@ class PlayerProvider extends ChangeNotifier {
     _currentLyrics = null;
     notifyListeners();
 
-    final cached = await _downloadService.getOfflineCachedLyrics(song.videoId);
-    if (cached != null && cached.lines.length > 1) {
-      if (_currentSong?.videoId != song.videoId) return;
-      _currentLyrics = _sanitizeLyrics(cached);
-      _isLoadingLyrics = false;
-      _updateActiveLyricLine(_audioPlayer.position);
-      _startLyricsTicker();
-      notifyListeners();
-      return;
+    if (!forceRefresh) {
+      final cached = await _downloadService.getOfflineCachedLyrics(song.videoId);
+      if (cached != null && cached.lines.length > 1) {
+        if (_currentSong?.videoId != song.videoId) return;
+        _currentLyrics = _sanitizeLyrics(cached);
+        _isLoadingLyrics = false;
+        _updateActiveLyricLine(_audioPlayer.position);
+        _startLyricsTicker();
+        notifyListeners();
+        return;
+      }
     }
 
     if (_offlineModeEnabled) {
@@ -1774,7 +1911,18 @@ class PlayerProvider extends ChangeNotifier {
       return;
     }
 
-    final rawLyrics = await _lyricsService.fetchRawLyricsInstant(song);
+    // Use real player duration when song metadata duration is missing/0
+    final effectiveDurSec = song.durationSeconds > 15
+        ? song.durationSeconds
+        : (_audioPlayer.duration?.inSeconds ?? 0);
+    final querySong = effectiveDurSec != song.durationSeconds && effectiveDurSec > 15
+        ? song.copyWith(durationSeconds: effectiveDurSec)
+        : song;
+
+    final rawLyrics = await _lyricsService.fetchRawLyricsInstant(
+      querySong,
+      forceRefresh: forceRefresh,
+    );
     if (_currentSong?.videoId != song.videoId) return;
 
     _currentLyrics = _sanitizeLyrics(rawLyrics);
@@ -1782,6 +1930,13 @@ class PlayerProvider extends ChangeNotifier {
     _updateActiveLyricLine(_audioPlayer.position);
     _startLyricsTicker();
     notifyListeners();
+  }
+
+  /// Manual or automatic retry when lyrics failed/returned empty on initial load.
+  Future<void> retryLoadLyrics() async {
+    final song = _currentSong;
+    if (song == null || _isLoadingLyrics) return;
+    await _loadLyricsForSong(song, forceRefresh: true);
   }
 
   /// Sorts lines by time, trims whitespace and collapses repeated empty gaps,
@@ -2690,18 +2845,25 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   Future<void> setAudioQualityTier(String tier) async {
-    final normalized = (tier == 'low' ||
+    final normalized = (tier == 'auto' ||
+            tier == 'low' ||
             tier == 'standard' ||
             tier == 'high' ||
             tier == 'lossless')
         ? tier
-        : 'high';
-    if (_audioQualityTier == normalized) return;
+        : 'auto';
+    if (normalized == 'auto') {
+      await _refreshNetworkType(force: true);
+    }
+    if (_audioQualityTier == normalized && normalized != 'auto') return;
     _audioQualityTier = normalized;
-    _highQualityAudio = normalized == 'high' || normalized == 'lossless';
+    _autoQualityEnabled = normalized == 'auto';
+    final effective = effectiveQualityTier;
+    _highQualityAudio = effective == 'high' || effective == 'lossless';
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('audio_quality_tier_v2', normalized);
+    await prefs.setBool('auto_quality_enabled', _autoQualityEnabled);
     await prefs.setBool('high_quality_audio', _highQualityAudio);
 
     // Immediately switch stream bitrate/FLAC if currently streaming a song online
@@ -2714,18 +2876,21 @@ class PlayerProvider extends ChangeNotifier {
       try {
         final resolvedStream = await _ytMusicService.resolveAudioStream(
           song.videoId,
-          highQuality: normalized == 'high' || normalized == 'lossless',
-          qualityTier: normalized,
+          highQuality: effective == 'high' || effective == 'lossless',
+          qualityTier: effective,
           song: song,
           preferHiRes: _hiRes24BitEnabled,
         );
         if (resolvedStream != null && _currentSong?.videoId == song.videoId) {
           final br = resolvedStream.bitrateKbps > 0
               ? resolvedStream.bitrateKbps
-              : (normalized == 'high' || normalized == 'lossless'
+              : (effective == 'high' || effective == 'lossless'
                   ? 160
-                  : (normalized == 'standard' ? 128 : 64));
-          _activeAudioFormatBadge = resolvedStream.formatLabel ?? '$br kbps';
+                  : (effective == 'standard' ? 128 : 64));
+          final baseLabel = resolvedStream.formatLabel ?? '$br kbps';
+          _activeAudioFormatBadge = normalized == 'auto'
+              ? 'Auto • $baseLabel'
+              : baseLabel;
           await _audioPlayer.setAudioSource(
             AudioSource.uri(
               resolvedStream.url,
@@ -2733,6 +2898,10 @@ class PlayerProvider extends ChangeNotifier {
             ),
             initialPosition: savedPos,
           );
+          final sid = _activeSessionId;
+          if (sid != null && sid > 0) {
+            unawaited(_syncAllDspToSession(sid));
+          }
           if (hasCustomSpeedOrPitch) {
             unawaited(_audioPlayer.setSpeed(_playbackSpeed));
             unawaited(_audioPlayer.setPitch(_playbackPitch));
@@ -2752,11 +2921,7 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   Future<void> setAutoQualityEnabled(bool enabled) async {
-    _autoQualityEnabled = enabled;
-    if (enabled) await _refreshNetworkType();
-    notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('auto_quality_enabled', enabled);
+    await setAudioQualityTier(enabled ? 'auto' : 'high');
   }
 
   Future<void> setCrossfadeSeconds(int seconds) async {
@@ -2788,6 +2953,7 @@ class PlayerProvider extends ChangeNotifier {
     await _equalizerService.setLoudnessEnhancer(
       enabled: _loudnessNormEnabled,
       gainMb: _loudnessGainMb,
+      sessionId: _activeSessionId,
     );
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
@@ -2800,6 +2966,7 @@ class PlayerProvider extends ChangeNotifier {
       await _equalizerService.setLoudnessEnhancer(
         enabled: true,
         gainMb: _loudnessGainMb,
+        sessionId: _activeSessionId,
       );
     }
     notifyListeners();
@@ -2809,7 +2976,10 @@ class PlayerProvider extends ChangeNotifier {
 
   Future<void> setReverbPreset(int presetCode) async {
     _reverbPreset = presetCode.clamp(0, 6);
-    await _equalizerService.setReverbPreset(_reverbPreset);
+    await _equalizerService.setReverbPreset(
+      _reverbPreset,
+      sessionId: _activeSessionId,
+    );
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt('reverb_preset_v3', _reverbPreset);
@@ -2819,10 +2989,23 @@ class PlayerProvider extends ChangeNotifier {
     _stereoBalance = balance.clamp(-1.0, 1.0);
     // Snap cleanly to exact center when within 4% deadzone
     if (_stereoBalance.abs() < 0.04) _stereoBalance = 0.0;
-    await _equalizerService.setStereoBalance(_stereoBalance);
+    await _equalizerService.setStereoBalance(
+      _stereoBalance,
+      sessionId: _activeSessionId,
+    );
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble('stereo_balance_v3', _stereoBalance);
+  }
+
+  Future<void> refreshDspStatus() async {
+    final sid = _activeSessionId;
+    if (sid != null && sid > 0 && _dspStatus['sessionBound'] != true) {
+      await _syncAllDspToSession(sid);
+    } else {
+      _dspStatus = await _equalizerService.getDspStatus();
+      notifyListeners();
+    }
   }
 
   Future<void> refreshSystemMonoAudio() async {
@@ -2934,22 +3117,6 @@ class PlayerProvider extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('song_bookmarks_v3', jsonEncode(_songBookmarks));
     } catch (_) {}
-  }
-
-  void _syncHomeWidget() {
-    final s = _currentSong;
-    final offlineCopy =
-        s != null ? _libraryProvider.getDownloadedSong(s.videoId) : null;
-    unawaited(
-      HomeWidgetService.instance.sync(
-        title: s?.title ?? '',
-        artist: s?.artist ?? '',
-        artUrl: offlineCopy?.localArtPath ?? s?.highResArtUrl ?? '',
-        isPlaying: _audioPlayer.playing,
-        themeStyle: _themeProvider.widgetThemeStyleKey,
-        accentColor: _themeProvider.accentColor.value,
-      ),
-    );
   }
 
   Future<void> setBitPerfectDacEnabled(bool enabled) async {
@@ -3090,20 +3257,39 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // Hardware Equalizer
+  // Hardware Equalizer (Session-Bound + Persistent Custom Sliders)
   // ---------------------------------------------------------------------------
   Future<void> _applyCurrentEqLevels() async {
+    final sid = _activeSessionId;
     for (int i = 0; i < _bandLevels.length; i++) {
-      await _equalizerService.setBandLevel(i, _bandLevels[i]);
+      await _equalizerService.setBandLevel(i, _bandLevels[i], sessionId: sid);
     }
-    await _equalizerService.setBassBoost(_bassBoostStrength);
-    await _equalizerService.setVirtualizer(_virtualizerStrength);
+    await _equalizerService.setBassBoost(_bassBoostStrength, sessionId: sid);
+    await _equalizerService.setVirtualizer(_virtualizerStrength, sessionId: sid);
+  }
+
+  Future<void> _persistCustomEqValues() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('eq_preset_name_v2', _selectedEqPresetName);
+      await prefs.setStringList(
+        'eq_band_levels_v3',
+        _bandLevels.map((v) => v.toString()).toList(),
+      );
+      await prefs.setInt('eq_bass_boost_v3', _bassBoostStrength);
+      await prefs.setInt('eq_virtualizer_v3', _virtualizerStrength);
+    } catch (_) {}
   }
 
   Future<void> setEqualizerEnabled(bool enabled) async {
     _eqEnabled = enabled;
-    await _equalizerService.setEnabled(enabled);
-    if (enabled) await _applyCurrentEqLevels();
+    final sid = _activeSessionId;
+    if (sid != null && sid > 0) {
+      await _syncAllDspToSession(sid);
+    } else {
+      await _equalizerService.setEnabled(enabled);
+      if (enabled) await _applyCurrentEqLevels();
+    }
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('eq_enabled_v2', enabled);
@@ -3114,31 +3300,49 @@ class PlayerProvider extends ChangeNotifier {
     _bandLevels = List.from(preset.bandLevelsMilliBels);
     _bassBoostStrength = preset.bassBoostStrength;
     _virtualizerStrength = preset.virtualizerStrength;
-    if (_eqEnabled) await _equalizerService.applyPreset(preset);
+    if (_eqEnabled) {
+      await _equalizerService.applyPreset(preset, sessionId: _activeSessionId);
+    }
     notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('eq_preset_name_v2', preset.name);
+    await _persistCustomEqValues();
   }
 
   Future<void> updateCustomBandLevel(int bandIndex, int levelMilliBels) async {
     _selectedEqPresetName = 'Custom';
     _bandLevels[bandIndex] = levelMilliBels;
     if (_eqEnabled) {
-      await _equalizerService.setBandLevel(bandIndex, levelMilliBels);
+      await _equalizerService.setBandLevel(
+        bandIndex,
+        levelMilliBels,
+        sessionId: _activeSessionId,
+      );
     }
     notifyListeners();
+    unawaited(_persistCustomEqValues());
   }
 
   Future<void> updateBassBoost(int strength) async {
     _bassBoostStrength = strength;
-    if (_eqEnabled) await _equalizerService.setBassBoost(strength);
+    if (_eqEnabled) {
+      await _equalizerService.setBassBoost(
+        strength,
+        sessionId: _activeSessionId,
+      );
+    }
     notifyListeners();
+    unawaited(_persistCustomEqValues());
   }
 
   Future<void> updateVirtualizer(int strength) async {
     _virtualizerStrength = strength;
-    if (_eqEnabled) await _equalizerService.setVirtualizer(strength);
+    if (_eqEnabled) {
+      await _equalizerService.setVirtualizer(
+        strength,
+        sessionId: _activeSessionId,
+      );
+    }
     notifyListeners();
+    unawaited(_persistCustomEqValues());
   }
 
   Future<void> setPlaybackSpeed(double speed) async {

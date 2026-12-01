@@ -25,10 +25,11 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.audiofx.BassBoost
 import android.media.audiofx.DynamicsProcessing
+import android.media.audiofx.EnvironmentalReverb
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
-import android.media.audiofx.PresetReverb
 import android.media.audiofx.Virtualizer
+import androidx.mediarouter.app.SystemOutputSwitcherDialogController
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -68,8 +69,12 @@ class MainActivity : AudioServiceFragmentActivity() {
     private var bassBoost: BassBoost? = null
     private var virtualizer: Virtualizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
-    private var presetReverb: PresetReverb? = null
+    private var environmentalReverb: EnvironmentalReverb? = null
     private var dynamicsProcessing: DynamicsProcessing? = null
+    private var eqEnabledState: Boolean = false
+    private var bandLevelsMb: IntArray = intArrayOf(0, 0, 0, 0, 0)
+    private var bassBoostStrengthState: Int = 0
+    private var virtualizerStrengthState: Int = 0
     private var loudnessEnabled: Boolean = false
     private var loudnessGainMb: Int = 350
     private var reverbPresetCode: Int = 0
@@ -116,73 +121,75 @@ class MainActivity : AudioServiceFragmentActivity() {
                     val enabled = call.argument<Boolean>("enabled") ?: false
                     try {
                         initEffects(sessionId, enabled)
-                        result.success(getEqualizerInfo())
+                        result.success(getDspStatusMap())
                     } catch (e: Exception) {
                         result.error("EQ_INIT_ERR", e.message, null)
                     }
                 }
+                "getDspStatus" -> {
+                    result.success(getDspStatusMap())
+                }
                 "setEnabled" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
-                    equalizer?.enabled = enabled
-                    bassBoost?.enabled = enabled
-                    virtualizer?.enabled = enabled
+                    val sid = call.argument<Int>("sessionId")
+                    eqEnabledState = enabled
+                    ensureEffectsBound(sid)
+                    applyAllDspEffects()
                     result.success(true)
                 }
                 "setBandLevel" -> {
-                    val band: Short = (call.argument<Int>("band") ?: 0).toShort()
-                    val level: Short = (call.argument<Int>("level") ?: 0).toShort()
-                    try {
-                        equalizer?.setBandLevel(band, level)
-                        result.success(true)
-                    } catch (e: Exception) {
-                        result.error("EQ_BAND_ERR", e.message, null)
-                    }
+                    val band = (call.argument<Int>("band") ?: 0).coerceIn(0, 4)
+                    val level = (call.argument<Int>("level") ?: 0).coerceIn(-1500, 1500)
+                    val sid = call.argument<Int>("sessionId")
+                    bandLevelsMb[band] = level
+                    ensureEffectsBound(sid)
+                    applyEqualizerAndBassEffects()
+                    result.success(true)
                 }
                 "setBassBoost" -> {
-                    val strength: Short = (call.argument<Int>("strength") ?: 0).coerceIn(0, 1000).toShort()
-                    try {
-                        if (bassBoost?.strengthSupported == true) {
-                            bassBoost?.setStrength(strength)
-                        }
-                        result.success(true)
-                    } catch (e: Exception) {
-                        result.error("BASS_ERR", e.message, null)
-                    }
+                    val strength = (call.argument<Int>("strength") ?: 0).coerceIn(0, 1000)
+                    val sid = call.argument<Int>("sessionId")
+                    bassBoostStrengthState = strength
+                    ensureEffectsBound(sid)
+                    applyEqualizerAndBassEffects()
+                    result.success(true)
                 }
                 "setVirtualizer" -> {
-                    val strength: Short = (call.argument<Int>("strength") ?: 0).coerceIn(0, 1000).toShort()
-                    try {
-                        if (virtualizer?.strengthSupported == true) {
-                            virtualizer?.setStrength(strength)
-                        }
-                        result.success(true)
-                    } catch (e: Exception) {
-                        result.error("VIRT_ERR", e.message, null)
-                    }
+                    val strength = (call.argument<Int>("strength") ?: 0).coerceIn(0, 1000)
+                    val sid = call.argument<Int>("sessionId")
+                    virtualizerStrengthState = strength
+                    ensureEffectsBound(sid)
+                    applyVirtualizerEffect()
+                    result.success(true)
                 }
                 "setLoudnessEnhancer" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
                     val gainMb = (call.argument<Int>("gainMb") ?: 350).coerceIn(0, 750)
+                    val sid = call.argument<Int>("sessionId")
                     loudnessEnabled = enabled
                     loudnessGainMb = gainMb
-                    try {
-                        applyLoudnessSettings()
-                        result.success(true)
-                    } catch (e: Exception) {
-                        result.error("LOUDNESS_ERR", e.message, null)
-                    }
+                    ensureEffectsBound(sid)
+                    applyLoudnessSettings()
+                    result.success(true)
                 }
                 "setReverbPreset" -> {
                     val preset = (call.argument<Int>("preset") ?: 0).coerceIn(0, 6)
+                    val sid = call.argument<Int>("sessionId")
                     reverbPresetCode = preset
-                    applyReverbSettings()
+                    ensureEffectsBound(sid)
+                    applyReverbAndSoundstageEffects()
+                    applyVirtualizerEffect()
+                    syncDynamicsProcessingMasterEnabled()
                     result.success(true)
                 }
                 "setStereoBalance" -> {
                     val bal = (call.argument<Double>("balance") ?: 0.0).toFloat().coerceIn(-1.0f, 1.0f)
+                    val sid = call.argument<Int>("sessionId")
                     stereoBalance = bal
+                    ensureEffectsBound(sid)
                     applyStereoBalanceSettings()
-                    result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                    syncDynamicsProcessingMasterEnabled()
+                    result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null)
                 }
                 "getSystemMonoAudio" -> {
                     val isMono = try {
@@ -221,6 +228,17 @@ class MainActivity : AudioServiceFragmentActivity() {
                 "openSystemOutputSwitcher" -> {
                     result.success(launchSystemMediaOutputSwitcher())
                 }
+                "openSoundSettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_SOUND_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
                 "openBluetoothSettings" -> {
                     try {
                         val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
@@ -232,31 +250,11 @@ class MainActivity : AudioServiceFragmentActivity() {
                         result.success(false)
                     }
                 }
-                "updateHomeWidget" -> {
-                    val title = call.argument<String>("title") ?: ""
-                    val artist = call.argument<String>("artist") ?: ""
-                    val artUrl = call.argument<String>("artUrl") ?: ""
-                    val isPlaying = call.argument<Boolean>("isPlaying") ?: false
-                    val themeStyle = call.argument<String>("themeStyle") ?: "liquid"
-                    val accentColor = (call.argument<Number>("accentColor")?.toInt())
-                        ?: Color.parseColor("#38BDF8")
-                    try {
-                        ZunifyMusicWidgetProvider.updateFromFlutter(
-                            context = applicationContext,
-                            title = title,
-                            artist = artist,
-                            artUrl = artUrl,
-                            isPlaying = isPlaying,
-                            themeStyle = themeStyle,
-                            accentColor = accentColor
-                        )
-                        result.success(true)
-                    } catch (_: Exception) {
-                        result.success(false)
-                    }
-                }
                 "getNetworkType" -> {
                     result.success(detectNetworkType())
+                }
+                "getNetworkQualityInfo" -> {
+                    result.success(detectNetworkQualityInfo())
                 }
                 "createStoryVideo" -> {
                     val imagePath = call.argument<String>("imagePath") ?: ""
@@ -799,6 +797,113 @@ class MainActivity : AudioServiceFragmentActivity() {
         }
     }
 
+    private fun detectNetworkQualityInfo(): Map<String, Any> {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return mapOf(
+                    "transport" to "wifi",
+                    "isMetered" to false,
+                    "downstreamKbps" to 25000,
+                    "recommendedTier" to "high",
+                    "label" to "Wi-Fi"
+                )
+            val net = cm.activeNetwork
+                ?: return mapOf(
+                    "transport" to "none",
+                    "isMetered" to true,
+                    "downstreamKbps" to 0,
+                    "recommendedTier" to "low",
+                    "label" to "Offline"
+                )
+            val caps = cm.getNetworkCapabilities(net)
+                ?: return mapOf(
+                    "transport" to "wifi",
+                    "isMetered" to false,
+                    "downstreamKbps" to 15000,
+                    "recommendedTier" to "high",
+                    "label" to "Wi-Fi"
+                )
+            val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            val isEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            val isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+            val isMetered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val kbps = try { caps.linkDownstreamBandwidthKbps } catch (_: Exception) { 0 }
+
+            val transport = when {
+                isEthernet -> "ethernet"
+                isWifi -> "wifi"
+                isCellular -> "cellular"
+                else -> "wifi"
+            }
+
+            // Auto quality ceiling is 'high' (AAC+ 160-256k); Lossless FLAC stays manual
+            val recommendedTier: String
+            val label: String
+            when (transport) {
+                "ethernet" -> {
+                    recommendedTier = "high"
+                    label = "Ethernet"
+                }
+                "wifi" -> {
+                    when {
+                        kbps in 1..1499 -> {
+                            recommendedTier = "low"
+                            label = "Wi-Fi Lemah"
+                        }
+                        kbps in 1500..4499 -> {
+                            recommendedTier = "standard"
+                            label = "Wi-Fi Sedang"
+                        }
+                        else -> {
+                            recommendedTier = "high"
+                            label = "Wi-Fi"
+                        }
+                    }
+                }
+                "cellular" -> {
+                    when {
+                        kbps in 1..1799 -> {
+                            recommendedTier = "low"
+                            label = "Seluler Lemah"
+                        }
+                        kbps in 1800..6999 -> {
+                            recommendedTier = "standard"
+                            label = "Seluler 4G"
+                        }
+                        kbps >= 7000 -> {
+                            recommendedTier = "high"
+                            label = if (kbps >= 35000) "Seluler 5G/4G+" else "Seluler Cepat"
+                        }
+                        else -> {
+                            recommendedTier = "standard"
+                            label = "Data Seluler"
+                        }
+                    }
+                }
+                else -> {
+                    recommendedTier = "standard"
+                    label = "Jaringan"
+                }
+            }
+
+            mapOf(
+                "transport" to transport,
+                "isMetered" to isMetered,
+                "downstreamKbps" to kbps,
+                "recommendedTier" to recommendedTier,
+                "label" to label
+            )
+        } catch (_: Exception) {
+            mapOf(
+                "transport" to "wifi",
+                "isMetered" to false,
+                "downstreamKbps" to 15000,
+                "recommendedTier" to "high",
+                "label" to "Wi-Fi"
+            )
+        }
+    }
+
     /**
      * Generates a 720x1280 9:16 vertical H.264 + AAC `.mp4` story video
      * combining the rendered Lyric Card PNG with the exact song audio slice.
@@ -1064,53 +1169,185 @@ class MainActivity : AudioServiceFragmentActivity() {
         }
     }
 
+    private fun ensureEffectsBound(sessionId: Int?) {
+        if (sessionId != null && sessionId > 0) {
+            val needInit = sessionId != currentSessionId ||
+                (dynamicsProcessing == null && equalizer == null)
+            if (needInit) {
+                initEffects(sessionId, eqEnabledState)
+            }
+        }
+    }
+
     private fun initEffects(sessionId: Int, enabled: Boolean) {
-        if (sessionId != currentSessionId && sessionId > 0) {
+        eqEnabledState = enabled
+        if (sessionId > 0 && (sessionId != currentSessionId || (dynamicsProcessing == null && equalizer == null))) {
             releaseEffects()
             currentSessionId = sessionId
-            equalizer = Equalizer(0, sessionId).apply { this.enabled = enabled }
-            bassBoost = BassBoost(0, sessionId).apply { this.enabled = enabled }
-            virtualizer = Virtualizer(0, sessionId).apply { this.enabled = enabled }
-            try {
-                loudnessEnhancer = LoudnessEnhancer(sessionId)
-                applyLoudnessSettings()
-            } catch (_: Exception) {
-                loudnessEnhancer = null
-            }
-            try {
-                presetReverb = try {
-                    PresetReverb(0, sessionId)
-                } catch (_: Exception) {
-                    PresetReverb(0, 0)
-                }
-                applyReverbSettings()
-            } catch (_: Exception) {
-                presetReverb = null
-            }
+
+            // 1. Primary DSP Engine on Android 9+ (API 28+): DynamicsProcessing
+            //    Insert effect attached directly to sessionId:
+            //    - Pre-EQ (5 bands): Primary Equalizer + Sub-Bass Boost
+            //    - Post-EQ (5 bands): Acoustic Room / Soundstage Contour
+            //    - InputGain (L/R): True per-channel Stereo Balance
+            //    - Limiter: Anti-clipping + guarantees AudioFlinger runs DSP pipeline
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 try {
                     val dpConfig = DynamicsProcessing.Config.Builder(
                         DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
                         2,
+                        true, 5,
                         false, 0,
-                        false, 0,
-                        false, 0,
-                        false
+                        true, 5,
+                        true
                     ).build()
-                    dynamicsProcessing = DynamicsProcessing(0, sessionId, dpConfig)
-                    applyStereoBalanceSettings()
+                    val dp = DynamicsProcessing(0, sessionId, dpConfig)
+                    val limiter = DynamicsProcessing.Limiter(
+                        true,
+                        true,
+                        0,
+                        1.0f,
+                        60.0f,
+                        10.0f,
+                        -0.5f,
+                        0.0f
+                    )
+                    dp.setLimiterAllChannelsTo(limiter)
+                    dynamicsProcessing = dp
                 } catch (_: Exception) {
                     dynamicsProcessing = null
                 }
             }
-        } else {
-            equalizer?.enabled = enabled
-            bassBoost?.enabled = enabled
-            virtualizer?.enabled = enabled
-            applyLoudnessSettings()
-            applyReverbSettings()
-            applyStereoBalanceSettings()
+
+            // 2. Legacy Equalizer & BassBoost (used on Android 7-8 or if DynamicsProcessing unavailable)
+            if (dynamicsProcessing == null) {
+                try {
+                    equalizer = Equalizer(0, sessionId)
+                } catch (_: Exception) {
+                    equalizer = null
+                }
+                try {
+                    bassBoost = BassBoost(0, sessionId)
+                } catch (_: Exception) {
+                    bassBoost = null
+                }
+            }
+
+            // 3. Virtualizer 3D Spatial Width (isolated so deprecated OEM HAL never kills other effects!)
+            try {
+                virtualizer = Virtualizer(0, sessionId)
+            } catch (_: Exception) {
+                virtualizer = null
+            }
+
+            // 4. LoudnessEnhancer (Auto-Gain Normalization)
+            try {
+                loudnessEnhancer = LoudnessEnhancer(sessionId)
+            } catch (_: Exception) {
+                loudnessEnhancer = null
+            }
+
+            // 5. EnvironmentalReverb directly on sessionId (insert-mode when supported by OEM HAL)
+            try {
+                environmentalReverb = EnvironmentalReverb(0, sessionId)
+            } catch (_: Exception) {
+                environmentalReverb = null
+            }
         }
+
+        applyAllDspEffects()
+    }
+
+    private fun applyAllDspEffects() {
+        applyEqualizerAndBassEffects()
+        applyReverbAndSoundstageEffects()
+        applyStereoBalanceSettings()
+        applyVirtualizerEffect()
+        applyLoudnessSettings()
+        syncDynamicsProcessingMasterEnabled()
+    }
+
+    private fun applyEqualizerAndBassEffects() {
+        val cutoffs = floatArrayOf(120f, 450f, 1800f, 6800f, 20000f)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null) {
+            try {
+                val dp = dynamicsProcessing!!
+                val preEq = DynamicsProcessing.Eq(true, eqEnabledState, 5)
+                val bassNorm = (bassBoostStrengthState.coerceIn(0, 1000) / 1000.0f)
+                val bassSubDb = bassNorm * 8.0f
+                val bassLowDb = bassNorm * 3.8f
+                for (i in 0 until 5) {
+                    val baseDb = bandLevelsMb[i] / 100.0f
+                    val gainDb = when (i) {
+                        0 -> (baseDb + bassSubDb).coerceIn(-15.0f, 15.0f)
+                        1 -> (baseDb + bassLowDb).coerceIn(-15.0f, 15.0f)
+                        else -> baseDb.coerceIn(-15.0f, 15.0f)
+                    }
+                    preEq.setBand(
+                        i,
+                        DynamicsProcessing.EqBand(
+                            eqEnabledState,
+                            cutoffs[i],
+                            if (eqEnabledState) gainDb else 0.0f
+                        )
+                    )
+                }
+                dp.setPreEqAllChannelsTo(preEq)
+                syncDynamicsProcessingMasterEnabled()
+                return
+            } catch (_: Exception) {}
+        }
+
+        // Legacy fallback (Android 7-8 or rare HAL without DynamicsProcessing)
+        try {
+            val eq = equalizer
+            if (eq != null) {
+                eq.enabled = eqEnabledState
+                if (eqEnabledState) {
+                    val numBands = eq.numberOfBands.toInt()
+                    val range = eq.bandLevelRange
+                    val minMb = range[0].toInt()
+                    val maxMb = range[1].toInt()
+                    for (i in 0 until minOf(numBands, 5)) {
+                        val lvl = bandLevelsMb[i].coerceIn(minMb, maxMb).toShort()
+                        eq.setBandLevel(i.toShort(), lvl)
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        try {
+            val bb = bassBoost
+            if (bb != null) {
+                val str = bassBoostStrengthState.coerceIn(0, 1000).toShort()
+                bb.enabled = eqEnabledState && str > 0
+                if (bb.strengthSupported) {
+                    bb.setStrength(if (eqEnabledState) str else 0)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun applyVirtualizerEffect() {
+        val virt = virtualizer ?: return
+        try {
+            val reverbSpatialBonus = when (reverbPresetCode) {
+                1 -> 260
+                2 -> 400
+                3 -> 640
+                4 -> 820
+                5 -> 960
+                6 -> 720
+                else -> 0
+            }
+            val eqVirt = if (eqEnabledState) virtualizerStrengthState else 0
+            val effective = maxOf(eqVirt, reverbSpatialBonus).coerceIn(0, 1000)
+            if (virt.strengthSupported) {
+                virt.setStrength(effective.toShort())
+            }
+            virt.enabled = effective > 0
+        } catch (_: Exception) {}
     }
 
     private fun applyLoudnessSettings() {
@@ -1121,13 +1358,120 @@ class MainActivity : AudioServiceFragmentActivity() {
         } catch (_: Exception) {}
     }
 
-    private fun applyReverbSettings() {
-        val rv = presetReverb ?: return
-        try {
-            val code = reverbPresetCode.coerceIn(0, 6)
-            rv.preset = code.toShort()
-            rv.enabled = code > 0
-        } catch (_: Exception) {}
+    private fun applyReverbAndSoundstageEffects() {
+        val code = reverbPresetCode.coerceIn(0, 6)
+
+        // 1. Hardware EnvironmentalReverb insert (when OEM audio HAL supports it on sessionId)
+        val env = environmentalReverb
+        if (env != null) {
+            try {
+                if (code == 0) {
+                    env.enabled = false
+                } else {
+                    when (code) {
+                        1 -> { // Kamar
+                            env.roomLevel = (-400).toShort()
+                            env.roomHFLevel = (-300).toShort()
+                            env.decayTime = 550
+                            env.decayHFRatio = 800.toShort()
+                            env.reflectionsLevel = (-600).toShort()
+                            env.reflectionsDelay = 12
+                            env.reverbLevel = (-300).toShort()
+                            env.reverbDelay = 18
+                            env.diffusion = 750.toShort()
+                            env.density = 750.toShort()
+                        }
+                        2 -> { // Studio
+                            env.roomLevel = (-250).toShort()
+                            env.roomHFLevel = (-100).toShort()
+                            env.decayTime = 850
+                            env.decayHFRatio = 1000.toShort()
+                            env.reflectionsLevel = (-350).toShort()
+                            env.reflectionsDelay = 16
+                            env.reverbLevel = (-100).toShort()
+                            env.reverbDelay = 24
+                            env.diffusion = 860.toShort()
+                            env.density = 880.toShort()
+                        }
+                        3 -> { // Ruang Luas
+                            env.roomLevel = (-150).toShort()
+                            env.roomHFLevel = (-150).toShort()
+                            env.decayTime = 1600
+                            env.decayHFRatio = 950.toShort()
+                            env.reflectionsLevel = (-200).toShort()
+                            env.reflectionsDelay = 26
+                            env.reverbLevel = 150.toShort()
+                            env.reverbDelay = 36
+                            env.diffusion = 920.toShort()
+                            env.density = 920.toShort()
+                        }
+                        4 -> { // Konser Hall
+                            env.roomLevel = 0.toShort()
+                            env.roomHFLevel = (-100).toShort()
+                            env.decayTime = 2700
+                            env.decayHFRatio = 1050.toShort()
+                            env.reflectionsLevel = (-100).toShort()
+                            env.reflectionsDelay = 38
+                            env.reverbLevel = 450.toShort()
+                            env.reverbDelay = 54
+                            env.diffusion = 1000.toShort()
+                            env.density = 960.toShort()
+                        }
+                        5 -> { // Gedung Megah
+                            env.roomLevel = 0.toShort()
+                            env.roomHFLevel = (-180).toShort()
+                            env.decayTime = 4200
+                            env.decayHFRatio = 1100.toShort()
+                            env.reflectionsLevel = 0.toShort()
+                            env.reflectionsDelay = 52
+                            env.reverbLevel = 750.toShort()
+                            env.reverbDelay = 74
+                            env.diffusion = 1000.toShort()
+                            env.density = 1000.toShort()
+                        }
+                        6 -> { // Plate Studio
+                            env.roomLevel = (-100).toShort()
+                            env.roomHFLevel = 0.toShort()
+                            env.decayTime = 1900
+                            env.decayHFRatio = 1400.toShort()
+                            env.reflectionsLevel = 150.toShort()
+                            env.reflectionsDelay = 10
+                            env.reverbLevel = 480.toShort()
+                            env.reverbDelay = 22
+                            env.diffusion = 1000.toShort()
+                            env.density = 1000.toShort()
+                        }
+                    }
+                    env.enabled = true
+                }
+            } catch (_: Exception) {}
+        }
+
+        // 2. Guaranteed Audible Acoustic Soundstage Contour via DynamicsProcessing Post-EQ
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null) {
+            try {
+                val dp = dynamicsProcessing!!
+                val cutoffs = floatArrayOf(140f, 520f, 2100f, 7000f, 20000f)
+                val gains = when (code) {
+                    1 -> floatArrayOf(2.0f, 1.5f, 0.5f, -0.9f, -1.8f)   // Kamar (hangat intim)
+                    2 -> floatArrayOf(0.9f, -0.6f, 1.4f, 2.6f, 2.2f)    // Studio (dekat & detail)
+                    3 -> floatArrayOf(2.8f, 1.0f, -1.3f, 2.0f, 3.4f)    // Ruang Luas (lega)
+                    4 -> floatArrayOf(4.4f, 2.2f, -2.2f, 2.8f, 4.6f)    // Konser Hall (megah & berkilau)
+                    5 -> floatArrayOf(5.8f, 3.4f, -3.4f, 2.2f, 5.4f)    // Gedung Megah (dalam & atmosferik)
+                    6 -> floatArrayOf(-1.6f, -0.8f, 2.4f, 4.4f, 3.8f)   // Plate Studio (vokal berkilau)
+                    else -> floatArrayOf(0f, 0f, 0f, 0f, 0f)
+                }
+                val active = code > 0
+                val postEq = DynamicsProcessing.Eq(true, active, 5)
+                for (i in 0 until 5) {
+                    postEq.setBand(
+                        i,
+                        DynamicsProcessing.EqBand(active, cutoffs[i], gains[i])
+                    )
+                }
+                dp.setPostEqAllChannelsTo(postEq)
+            } catch (_: Exception) {}
+        }
     }
 
     private fun applyStereoBalanceSettings() {
@@ -1138,21 +1482,43 @@ class MainActivity : AudioServiceFragmentActivity() {
             if (kotlin.math.abs(b) < 0.015f) {
                 dp.setInputGainbyChannel(0, 0.0f)
                 dp.setInputGainbyChannel(1, 0.0f)
-                dp.enabled = false
             } else {
                 val leftDb = if (b > 0f) {
-                    if (b >= 0.98f) -60.0f
+                    if (b >= 0.96f) -60.0f
                     else (20.0 * kotlin.math.log10((1.0 - b).coerceAtLeast(0.01))).toFloat()
                 } else 0.0f
                 val rightDb = if (b < 0f) {
-                    if (b <= -0.98f) -60.0f
+                    if (b <= -0.96f) -60.0f
                     else (20.0 * kotlin.math.log10((1.0 + b).coerceAtLeast(0.01))).toFloat()
                 } else 0.0f
                 dp.setInputGainbyChannel(0, leftDb)
                 dp.setInputGainbyChannel(1, rightDb)
-                dp.enabled = true
             }
         } catch (_: Exception) {}
+    }
+
+    private fun syncDynamicsProcessingMasterEnabled() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        val dp = dynamicsProcessing ?: return
+        try {
+            val needDp = eqEnabledState ||
+                reverbPresetCode > 0 ||
+                kotlin.math.abs(stereoBalance) >= 0.015f
+            dp.enabled = needDp
+        } catch (_: Exception) {}
+    }
+
+    private fun getDspStatusMap(): Map<String, Any> {
+        val usingDp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null
+        return mapOf(
+            "sessionBound" to (currentSessionId > 0),
+            "sessionId" to currentSessionId,
+            "usingDynamicsProcessing" to usingDp,
+            "eqReady" to (usingDp || equalizer != null),
+            "balanceReady" to usingDp,
+            "reverbReady" to (usingDp || environmentalReverb != null),
+            "reverbHardwareInsert" to (environmentalReverb != null)
+        )
     }
 
     private fun findConnectedUsbAudioDevice(am: AudioManager): AudioDeviceInfo? {
@@ -1256,10 +1622,20 @@ class MainActivity : AudioServiceFragmentActivity() {
     private fun releaseEffects() {
         try {
             equalizer?.release()
+        } catch (_: Exception) {}
+        try {
             bassBoost?.release()
+        } catch (_: Exception) {}
+        try {
             virtualizer?.release()
+        } catch (_: Exception) {}
+        try {
             loudnessEnhancer?.release()
-            presetReverb?.release()
+        } catch (_: Exception) {}
+        try {
+            environmentalReverb?.release()
+        } catch (_: Exception) {}
+        try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 dynamicsProcessing?.release()
             }
@@ -1268,7 +1644,7 @@ class MainActivity : AudioServiceFragmentActivity() {
         bassBoost = null
         virtualizer = null
         loudnessEnhancer = null
-        presetReverb = null
+        environmentalReverb = null
         dynamicsProcessing = null
     }
 
@@ -1527,36 +1903,34 @@ class MainActivity : AudioServiceFragmentActivity() {
         return queryAudioOutputState()
     }
 
-    private fun launchSystemMediaOutputSwitcher(): Boolean {
+    private fun launchSystemMediaOutputSwitcher(): Map<String, Any> {
         // Tier 1: Official Android 14+ (API 34+) MediaRouter2 System Output Switcher
-        // Exact native dialog used by Spotify & YouTube Music to route A2DP TWS <-> Phone Speaker!
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             try {
                 val router = MediaRouter2.getInstance(this)
                 if (router.showSystemOutputSwitcher()) {
-                    return true
+                    return mapOf("opened" to true, "mode" to "system_switcher")
                 }
             } catch (_: Exception) {}
         }
 
-        // Tier 2: Android 11-13 SystemUI Media Output Dialog
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                val outputIntent = Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG").apply {
-                    setPackage("com.android.systemui")
-                    putExtra("package_name", packageName)
-                    putExtra("android.media.extra.PACKAGE_NAME", packageName)
-                }
-                sendBroadcast(outputIntent)
-                return true
-            } catch (_: Exception) {}
-        }
+        // Tier 2: Official AndroidX MediaRouter SystemOutputSwitcherDialogController (Android 11-15)
+        // Unlike raw SystemUI broadcasts (which OEMs silently drop), this returns true ONLY when
+        // Android actually resolves & launches a working output switcher dialog!
+        try {
+            if (SystemOutputSwitcherDialogController.showDialog(this)) {
+                return mapOf("opened" to true, "mode" to "system_switcher")
+            }
+        } catch (_: Exception) {}
 
-        // Tier 3: Android 10+ System Volume/Output Panel fallback
+        // Tier 3: Android 10+ Interactive System Volume & Output Panel (always shows visible UI!)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
-                startActivity(Intent(Settings.Panel.ACTION_VOLUME))
-                return true
+                val panelIntent = Intent(Settings.Panel.ACTION_VOLUME).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(panelIntent)
+                return mapOf("opened" to true, "mode" to "volume_panel")
             } catch (_: Exception) {}
         }
 
@@ -1565,9 +1939,9 @@ class MainActivity : AudioServiceFragmentActivity() {
             startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             })
-            true
+            mapOf("opened" to true, "mode" to "bluetooth_settings")
         } catch (_: Exception) {
-            false
+            mapOf("opened" to false, "mode" to "none")
         }
     }
 

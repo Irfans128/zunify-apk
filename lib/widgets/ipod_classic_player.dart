@@ -124,6 +124,35 @@ class _IpodClassicPlayerState extends State<IpodClassicPlayer> {
           padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
           child: Column(
             children: [
+              // Interactive Top Drag Handle to Exit Classic iPod Player cleanly
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onVerticalDragEnd: (details) {
+                  if ((details.primaryVelocity ?? 0) > 280) {
+                    HapticFeedback.lightImpact();
+                    widget.onMenuTap();
+                  }
+                },
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  widget.onMenuTap();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 8, top: 2),
+                  child: Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: isDarkIpod
+                            ? Colors.white.withOpacity(0.24)
+                            : Colors.black.withOpacity(0.20),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
               // 1. iPod Classic 6th Gen Recessed Glass LCD Frame
               Expanded(
                 flex: 13,
@@ -667,22 +696,65 @@ class _IpodClassicPlayerState extends State<IpodClassicPlayer> {
       );
     }
 
-    if (lyrics == null || lyrics.lines.isEmpty) {
+    if (lyrics == null ||
+        lyrics.lines.isEmpty ||
+        (lyrics.lines.length == 1 && lyrics.sourceName == 'Instrumental')) {
       return Container(
         key: key,
         color: Colors.white,
         alignment: Alignment.center,
         padding: const EdgeInsets.symmetric(horizontal: 24),
-        child: const Text(
-          'lirik belum tersedia',
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontFamily: 'sans-serif',
-            color: Color(0xFF94A3B8),
-            fontSize: 16,
-            fontWeight: FontWeight.w400,
-            letterSpacing: -0.4,
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'lirik belum tersedia',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: 'sans-serif',
+                color: Color(0xFF94A3B8),
+                fontSize: 15.5,
+                fontWeight: FontWeight.w500,
+                letterSpacing: -0.3,
+              ),
+            ),
+            const SizedBox(height: 12),
+            GestureDetector(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                player.retryLoadLyrics();
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 13,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: glossBlue.withOpacity(0.10),
+                  borderRadius: BorderRadius.circular(99),
+                  border: Border.all(
+                    color: glossBlue.withOpacity(0.35),
+                    width: 1.0,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.refresh_rounded, size: 14, color: glossBlue),
+                    const SizedBox(width: 5),
+                    Text(
+                      'muat ulang lirik',
+                      style: TextStyle(
+                        color: glossBlue,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
       );
     }

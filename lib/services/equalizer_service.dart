@@ -96,66 +96,100 @@ class EqualizerService {
     ),
   ];
 
-  Future<void> bindAudioSession(int sessionId, {bool enabled = true}) async {
+  Future<Map<String, dynamic>> bindAudioSession(
+    int sessionId, {
+    bool enabled = true,
+  }) async {
     try {
-      await _channel.invokeMethod('initAudioEffects', {
+      final raw = await _channel.invokeMethod<dynamic>('initAudioEffects', {
         'sessionId': sessionId,
         'enabled': enabled,
+      });
+      if (raw is Map) {
+        return Map<String, dynamic>.from(raw);
+      }
+    } catch (_) {}
+    return const {};
+  }
+
+  Future<Map<String, dynamic>> getDspStatus() async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('getDspStatus');
+      if (raw is Map) {
+        return Map<String, dynamic>.from(raw);
+      }
+    } catch (_) {}
+    return const {};
+  }
+
+  Future<void> setEnabled(bool enabled, {int? sessionId}) async {
+    try {
+      await _channel.invokeMethod('setEnabled', {
+        'enabled': enabled,
+        if (sessionId != null && sessionId > 0) 'sessionId': sessionId,
       });
     } catch (_) {}
   }
 
-  Future<void> setEnabled(bool enabled) async {
-    try {
-      await _channel.invokeMethod('setEnabled', {'enabled': enabled});
-    } catch (_) {}
-  }
-
-  Future<void> setBandLevel(int bandIndex, int levelMilliBels) async {
+  Future<void> setBandLevel(
+    int bandIndex,
+    int levelMilliBels, {
+    int? sessionId,
+  }) async {
     _bandTimers[bandIndex]?.cancel();
-    _bandTimers[bandIndex] = Timer(const Duration(milliseconds: 24), () async {
+    _bandTimers[bandIndex] = Timer(const Duration(milliseconds: 20), () async {
       try {
         await _channel.invokeMethod('setBandLevel', {
           'band': bandIndex,
           'level': levelMilliBels,
+          if (sessionId != null && sessionId > 0) 'sessionId': sessionId,
         });
       } catch (_) {}
     });
   }
 
-  Future<void> setBassBoost(int strength) async {
+  Future<void> setBassBoost(int strength, {int? sessionId}) async {
     _bassTimer?.cancel();
-    _bassTimer = Timer(const Duration(milliseconds: 24), () async {
+    _bassTimer = Timer(const Duration(milliseconds: 20), () async {
       try {
-        await _channel.invokeMethod('setBassBoost', {'strength': strength});
+        await _channel.invokeMethod('setBassBoost', {
+          'strength': strength,
+          if (sessionId != null && sessionId > 0) 'sessionId': sessionId,
+        });
       } catch (_) {}
     });
   }
 
-  Future<void> setVirtualizer(int strength) async {
+  Future<void> setVirtualizer(int strength, {int? sessionId}) async {
     _virtTimer?.cancel();
-    _virtTimer = Timer(const Duration(milliseconds: 24), () async {
+    _virtTimer = Timer(const Duration(milliseconds: 20), () async {
       try {
-        await _channel.invokeMethod('setVirtualizer', {'strength': strength});
+        await _channel.invokeMethod('setVirtualizer', {
+          'strength': strength,
+          if (sessionId != null && sessionId > 0) 'sessionId': sessionId,
+        });
       } catch (_) {}
     });
   }
 
-  Future<void> applyPreset(EqPreset preset) async {
+  Future<void> applyPreset(EqPreset preset, {int? sessionId}) async {
     for (int i = 0; i < preset.bandLevelsMilliBels.length; i++) {
       try {
         await _channel.invokeMethod('setBandLevel', {
           'band': i,
           'level': preset.bandLevelsMilliBels[i],
+          if (sessionId != null && sessionId > 0) 'sessionId': sessionId,
         });
       } catch (_) {}
     }
     try {
       await _channel.invokeMethod('setBassBoost', {
         'strength': preset.bassBoostStrength,
+        if (sessionId != null && sessionId > 0) 'sessionId': sessionId,
       });
       await _channel.invokeMethod('setVirtualizer', {
         'strength': preset.virtualizerStrength,
+        if (sessionId != null && sessionId > 0) 'sessionId': sessionId,
       });
     } catch (_) {}
   }
@@ -164,11 +198,13 @@ class EqualizerService {
   Future<void> setLoudnessEnhancer({
     required bool enabled,
     required int gainMb,
+    int? sessionId,
   }) async {
     try {
       await _channel.invokeMethod('setLoudnessEnhancer', {
         'enabled': enabled,
         'gainMb': gainMb.clamp(0, 750),
+        if (sessionId != null && sessionId > 0) 'sessionId': sessionId,
       });
     } catch (_) {}
   }
@@ -203,20 +239,22 @@ class EqualizerService {
 
   Timer? _balanceTimer;
 
-  Future<void> setReverbPreset(int presetCode) async {
+  Future<void> setReverbPreset(int presetCode, {int? sessionId}) async {
     try {
       await _channel.invokeMethod('setReverbPreset', {
         'preset': presetCode.clamp(0, 6),
+        if (sessionId != null && sessionId > 0) 'sessionId': sessionId,
       });
     } catch (_) {}
   }
 
-  Future<void> setStereoBalance(double balance) async {
+  Future<void> setStereoBalance(double balance, {int? sessionId}) async {
     _balanceTimer?.cancel();
-    _balanceTimer = Timer(const Duration(milliseconds: 22), () async {
+    _balanceTimer = Timer(const Duration(milliseconds: 20), () async {
       try {
         await _channel.invokeMethod('setStereoBalance', {
           'balance': balance.clamp(-1.0, 1.0),
+          if (sessionId != null && sessionId > 0) 'sessionId': sessionId,
         });
       } catch (_) {}
     });

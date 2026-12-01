@@ -418,6 +418,7 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _lyricSearchMode = false;
   bool _isSearching = false;
   bool _showingSuggestions = false;
+  bool _expandAllHistory = false;
   Timer? _debounceTimer;
 
   @override
@@ -1719,7 +1720,6 @@ class _SearchScreenState extends State<SearchScreen> {
       children: [
         if (_searchHistory.isNotEmpty) ...[
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
                 'Terakhir Dicari',
@@ -1730,18 +1730,63 @@ class _SearchScreenState extends State<SearchScreen> {
                   letterSpacing: -0.3,
                 ),
               ),
+              const SizedBox(width: 7),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: theme.subtleFill,
+                  borderRadius: BorderRadius.circular(99),
+                  border: Border.all(
+                    color: isBrutal
+                        ? theme.brutalBorderColor
+                        : theme.dividerColor,
+                    width: isBrutal ? 1.2 : 0.7,
+                  ),
+                ),
+                child: Text(
+                  '${_searchHistory.length}',
+                  style: TextStyle(
+                    color: theme.textMuted,
+                    fontSize: 10.2,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              const Spacer(),
               IosSpringButton(
-                onTap: _clearAllHistory,
-                child: Padding(
+                borderRadius: 99,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  _clearAllHistory();
+                },
+                child: Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 4,
+                    horizontal: 10,
+                    vertical: 4.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: (theme.isClassicIpod
+                            ? const Color(0xFF2563EB)
+                            : accent)
+                        .withOpacity(isBrutal ? 0.16 : 0.12),
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(
+                      color: isBrutal
+                          ? theme.brutalBorderColor
+                          : (theme.isClassicIpod
+                                  ? const Color(0xFF2563EB)
+                                  : accent)
+                              .withOpacity(0.32),
+                      width: isBrutal ? 1.3 : 0.8,
+                    ),
                   ),
                   child: Text(
-                    'Hapus',
+                    'Hapus Semua',
                     style: TextStyle(
-                      color: theme.accentText,
-                      fontSize: 12.2,
+                      color: theme.isClassicIpod
+                          ? const Color(0xFF2563EB)
+                          : theme.accentText,
+                      fontSize: 11.2,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
@@ -1749,61 +1794,174 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 36,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              itemCount: _searchHistory.take(10).length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (_, idx) {
-                final historyQuery = _searchHistory[idx];
-                return LiquidGlassBox(
-                  borderRadius: isBrutal ? 10 : 18,
-                  tintOpacity: isBrutal ? 0.0 : 0.08,
-                  rimIntensity: 0.34,
-                  padding: const EdgeInsets.fromLTRB(12, 0, 8, 0),
-                  onTap: () => _performSearch(historyQuery),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.history_rounded,
-                        color: theme.textMuted,
-                        size: 14.5,
-                      ),
-                      const SizedBox(width: 6),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 150),
-                        child: Text(
-                          historyQuery,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: theme.textPrimary,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                          ),
+          const SizedBox(height: 11),
+          Builder(
+            builder: (_) {
+              final isIpod = theme.isClassicIpod;
+              final chipAccent = isIpod ? const Color(0xFF2563EB) : accent;
+              final visibleCount = _expandAllHistory
+                  ? _searchHistory.length
+                  : math.min(8, _searchHistory.length);
+              final hiddenCount = _searchHistory.length - visibleCount;
+
+              Widget buildHistoryCapsule(String historyQuery) {
+                final innerRow = Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _performSearch(historyQuery);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(11, 7, 7, 7),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.history_rounded,
+                              color: isIpod
+                                  ? chipAccent.withOpacity(0.85)
+                                  : theme.textMuted,
+                              size: 14,
+                            ),
+                            const SizedBox(width: 6),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 185),
+                              child: Text(
+                                historyQuery,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.plusJakartaSans(
+                                  color: theme.textPrimary,
+                                  fontSize: 12.2,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.15,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(width: 4),
-                      GestureDetector(
-                        onTap: () => _removeHistoryItem(historyQuery),
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(
-                            Icons.close_rounded,
-                            color: theme.textMuted,
-                            size: 14,
-                          ),
+                    ),
+                    Container(
+                      width: 0.7,
+                      height: 14,
+                      color: theme.dividerColor.withOpacity(0.75),
+                    ),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _removeHistoryItem(historyQuery);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(7, 7, 9, 7),
+                        child: Icon(
+                          Icons.close_rounded,
+                          color: theme.textMuted,
+                          size: 13.5,
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 );
-              },
-            ),
+
+                if (isBrutal) {
+                  return Container(
+                    decoration: BoxDecoration(
+                      color: theme.cardBgColor,
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(
+                        color: theme.brutalBorderColor,
+                        width: 1.6,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: theme.brutalShadowColor,
+                          blurRadius: 0,
+                          offset: const Offset(2.0, 2.0),
+                        ),
+                      ],
+                    ),
+                    child: innerRow,
+                  );
+                }
+
+                if (isIpod) {
+                  return Container(
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Color(0xFFF8FAFC), Color(0xFFE9EEF4)],
+                      ),
+                      borderRadius: BorderRadius.circular(99),
+                      border: Border.all(
+                        color: const Color(0xFFC4CCD6),
+                        width: 0.95,
+                      ),
+                    ),
+                    child: innerRow,
+                  );
+                }
+
+                return Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.075),
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(
+                      color: Colors.white.withOpacity(0.15),
+                      width: 0.9,
+                    ),
+                  ),
+                  child: innerRow,
+                );
+              }
+
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (int idx = 0; idx < visibleCount; idx++)
+                    buildHistoryCapsule(_searchHistory[idx]),
+                  if (_searchHistory.length > 8)
+                    GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _expandAllHistory = !_expandAllHistory);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: chipAccent.withOpacity(isBrutal ? 0.20 : 0.14),
+                          borderRadius: BorderRadius.circular(isBrutal ? 11 : 99),
+                          border: Border.all(
+                            color: isBrutal
+                                ? theme.brutalBorderColor
+                                : chipAccent.withOpacity(0.42),
+                            width: isBrutal ? 1.5 : 0.9,
+                          ),
+                        ),
+                        child: Text(
+                          _expandAllHistory
+                              ? 'Ringkas'
+                              : '+$hiddenCount lainnya',
+                          style: TextStyle(
+                            color: isBrutal ? theme.textPrimary : chipAccent,
+                            fontSize: 11.8,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 22),
         ],

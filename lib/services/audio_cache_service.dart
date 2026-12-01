@@ -48,6 +48,7 @@ class _CacheEntry {
   final String fileName;
   final int sizeBytes;
   final String formatBadge;
+  final String qualityTier;
   int lastAccessMs;
 
   _CacheEntry({
@@ -55,6 +56,7 @@ class _CacheEntry {
     required this.fileName,
     required this.sizeBytes,
     required this.formatBadge,
+    this.qualityTier = 'high',
     required this.lastAccessMs,
   });
 
@@ -63,6 +65,7 @@ class _CacheEntry {
         'fileName': fileName,
         'sizeBytes': sizeBytes,
         'formatBadge': formatBadge,
+        'qualityTier': qualityTier,
         'lastAccessMs': lastAccessMs,
       };
 
@@ -71,6 +74,7 @@ class _CacheEntry {
         fileName: (m['fileName'] ?? '').toString(),
         sizeBytes: (m['sizeBytes'] as num?)?.toInt() ?? 0,
         formatBadge: (m['formatBadge'] ?? 'Smart Cache').toString(),
+        qualityTier: (m['qualityTier'] ?? '').toString(),
         lastAccessMs: (m['lastAccessMs'] as num?)?.toInt() ?? 0,
       );
 }
@@ -130,11 +134,32 @@ class AudioCacheService {
     }
   }
 
-  Future<CachedAudioHit?> getCachedTrack(String videoId) async {
+  int _tierRank(String tier, String badge) {
+    final t = tier.toLowerCase();
+    if (t == 'lossless' || badge.toUpperCase().contains('FLAC')) return 4;
+    if (t == 'high') return 3;
+    if (t == 'standard') return 2;
+    if (t == 'low') return 1;
+    // Legacy entries without explicit tier: infer from badge
+    if (badge.contains('48') || badge.contains('64')) return 1;
+    if (badge.contains('96') || badge.contains('128')) return 2;
+    return 3;
+  }
+
+  Future<CachedAudioHit?> getCachedTrack(
+    String videoId, {
+    String? requestedTier,
+  }) async {
     await init();
     if (!_enabled || _cacheDir == null) return null;
     final entry = _entries[videoId];
     if (entry == null) return null;
+    if (requestedTier != null && requestedTier.isNotEmpty) {
+      final cachedRank = _tierRank(entry.qualityTier, entry.formatBadge);
+      final reqRank = _tierRank(requestedTier, '');
+      // Skip cache if user specifically wants higher quality than what was cached
+      if (cachedRank < reqRank) return null;
+    }
     final file = File('${_cacheDir!.path}/${entry.fileName}');
     if (!await file.exists()) {
       _entries.remove(videoId);
@@ -165,23 +190,31 @@ class AudioCacheService {
     required String videoId,
     required Uri uri,
     required String formatBadge,
+    String qualityTier = 'high',
     Map<String, String>? headers,
   }) {
     if (!_enabled || _maxMb <= 0 || _cacheDir == null) return;
-    if (_entries.containsKey(videoId) || _inFlight.contains(videoId)) return;
+    if (_inFlight.contains(videoId)) return;
+    final existing = _entries[videoId];
+    if (existing != null) {
+      final existingRank = _tierRank(existing.qualityTier, existing.formatBadge);
+      final newRank = _tierRank(qualityTier, formatBadge);
+      if (existingRank >= newRank) return;
+    }
     // Only cache direct HTTP/HTTPS audio streams (skip local files & MPD manifests)
     if (uri.scheme != 'http' && uri.scheme != 'https') return;
     final lowerPath = uri.path.toLowerCase();
     if (lowerPath.endsWith('.mpd') || lowerPath.endsWith('.m3u8')) return;
 
     _inFlight.add(videoId);
-    unawaited(_downloadToCache(videoId, uri, formatBadge, headers));
+    unawaited(_downloadToCache(videoId, uri, formatBadge, qualityTier, headers));
   }
 
   Future<void> _downloadToCache(
     String videoId,
     Uri uri,
     String formatBadge,
+    String qualityTier,
     Map<String, String>? headers,
   ) async {
     File? partFile;
@@ -247,6 +280,7 @@ class AudioCacheService {
         fileName: fileName,
         sizeBytes: written,
         formatBadge: formatBadge,
+        qualityTier: qualityTier,
         lastAccessMs: DateTime.now().millisecondsSinceEpoch,
       );
       await _evictLruIfNeeded();

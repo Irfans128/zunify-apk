@@ -1,8 +1,6 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:palette_generator/palette_generator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../services/home_widget_service.dart';
 
 class ZunifyAccentPreset {
   final String id;
@@ -298,19 +296,6 @@ class ThemeProvider extends ChangeNotifier {
         prefs.getBool('lyrics_center_aligned_v2') ?? false;
     _lyricsFontScale = prefs.getDouble('lyrics_font_scale_v2') ?? 1.0;
     notifyListeners();
-    _syncWidgetTheme();
-  }
-
-  String get widgetThemeStyleKey =>
-      isNeoBrutalism ? 'brutal' : (isClassicIpod ? 'ipod' : 'liquid');
-
-  void _syncWidgetTheme() {
-    unawaited(
-      HomeWidgetService.instance.sync(
-        themeStyle: widgetThemeStyleKey,
-        accentColor: accentColor.value,
-      ),
-    );
   }
 
   Future<void> setUiThemeMode(String mode) async {
@@ -333,7 +318,6 @@ class ThemeProvider extends ChangeNotifier {
       _selectedPresetId = 'ios_liquid';
     }
     notifyListeners();
-    _syncWidgetTheme();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('ui_theme_mode_v2', normalized);
     await prefs.setString('theme_preset_id_v2', _selectedPresetId);
@@ -344,7 +328,6 @@ class ThemeProvider extends ChangeNotifier {
     _selectedPresetId = presetId;
     _dynamicFullAccentEnabled = false;
     notifyListeners();
-    _syncWidgetTheme();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('theme_preset_id_v2', presetId);
     await prefs.setBool('dynamic_full_accent_v2', false);

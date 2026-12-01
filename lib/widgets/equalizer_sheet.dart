@@ -20,6 +20,10 @@ class EqualizerSheet extends StatelessWidget {
         .firstOrNull;
     final effectiveAccent =
         theme.isClassicIpod ? const Color(0xFF2563EB) : accent;
+    final effectiveSecondary =
+        theme.isClassicIpod ? const Color(0xFF0EA5E9) : secondary;
+    final bool dspBound = player.dspStatus['sessionBound'] == true;
+    final bool usingDp = player.dspStatus['usingDynamicsProcessing'] == true;
 
     return ConstrainedBox(
       constraints: BoxConstraints(
@@ -55,14 +59,16 @@ class EqualizerSheet extends StatelessWidget {
                     height: 38,
                     decoration: BoxDecoration(
                       color: player.eqEnabled
-                          ? accent.withOpacity(theme.isLightCanvas ? 0.35 : 0.18)
+                          ? effectiveAccent.withOpacity(
+                              theme.isLightCanvas ? 0.22 : 0.18,
+                            )
                           : theme.subtleFill,
                       borderRadius: BorderRadius.circular(11),
                       border: Border.all(
                         color: theme.isNeoBrutalism
                             ? theme.brutalBorderColor
                             : (player.eqEnabled
-                                ? accent.withOpacity(0.4)
+                                ? effectiveAccent.withOpacity(0.45)
                                 : theme.dividerColor),
                         width: theme.isNeoBrutalism ? 1.8 : 1.0,
                       ),
@@ -70,9 +76,9 @@ class EqualizerSheet extends StatelessWidget {
                     child: Icon(
                       Icons.graphic_eq_rounded,
                       color: player.eqEnabled
-                          ? (theme.isLightCanvas
+                          ? (theme.isNeoBrutalism
                               ? const Color(0xFF111111)
-                              : accent)
+                              : effectiveAccent)
                           : theme.textMuted,
                       size: 20,
                     ),
@@ -82,14 +88,43 @@ class EqualizerSheet extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Equalizer',
-                          style: TextStyle(
-                            color: theme.textPrimary,
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.3,
-                          ),
+                        Row(
+                          children: [
+                            Text(
+                              'Equalizer DSP',
+                              style: TextStyle(
+                                color: theme.textPrimary,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.3,
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6.5,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: dspBound
+                                    ? const Color(0xFF10B981).withOpacity(0.16)
+                                    : theme.subtleFill,
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: Text(
+                                dspBound
+                                    ? (usingDp ? 'DSP 32-bit' : 'DSP Aktif')
+                                    : 'Siaga',
+                                style: TextStyle(
+                                  color: dspBound
+                                      ? const Color(0xFF10B981)
+                                      : theme.textMuted,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 2),
                         Text(
@@ -97,12 +132,14 @@ class EqualizerSheet extends StatelessWidget {
                               ? (activePreset != null
                                   ? activePreset.name
                                   : player.selectedEqPresetName)
-                              : 'Nonaktif',
+                              : (player.reverbPreset > 0
+                                  ? 'Soundstage: ${player.reverbPresetLabel}'
+                                  : 'Nonaktif'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: player.eqEnabled
-                                ? theme.accentText
+                            color: (player.eqEnabled || player.reverbPreset > 0)
+                                ? effectiveAccent
                                 : theme.textMuted,
                             fontSize: 11.5,
                             fontWeight: FontWeight.w700,
@@ -111,10 +148,15 @@ class EqualizerSheet extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (player.eqEnabled)
+                  if (player.eqEnabled ||
+                      player.reverbPreset > 0 ||
+                      player.stereoBalance.abs() >= 0.04)
                     TextButton(
-                      onPressed: () =>
-                          player.selectEqPreset(EqualizerService.presets.first),
+                      onPressed: () {
+                        player.selectEqPreset(EqualizerService.presets.first);
+                        player.setReverbPreset(0);
+                        player.setStereoBalance(0.0);
+                      },
                       child: Text(
                         'Reset',
                         style: TextStyle(
@@ -126,7 +168,7 @@ class EqualizerSheet extends StatelessWidget {
                     ),
                   Switch(
                     value: player.eqEnabled,
-                    activeColor: accent,
+                    activeColor: effectiveAccent,
                     onChanged: (v) => player.setEqualizerEnabled(v),
                   ),
                 ],
@@ -148,7 +190,7 @@ class EqualizerSheet extends StatelessWidget {
                     return IosGlassPillButton(
                       label: preset.name,
                       height: 34,
-                      activeColor: accent,
+                      activeColor: effectiveAccent,
                       isActive: isSelected,
                       onTap: () async {
                         if (!player.eqEnabled) {
@@ -186,8 +228,8 @@ class EqualizerSheet extends StatelessWidget {
                   painter: _EqCurvePainter(
                     bandLevels: player.bandLevels,
                     enabled: player.eqEnabled,
-                    accent: accent,
-                    secondary: secondary,
+                    accent: effectiveAccent,
+                    secondary: effectiveSecondary,
                   ),
                 ),
               ),
@@ -208,7 +250,7 @@ class EqualizerSheet extends StatelessWidget {
                           '${level >= 0 ? '+' : ''}$dbValue',
                           style: TextStyle(
                             color: player.eqEnabled
-                                ? theme.accentText
+                                ? effectiveAccent
                                 : theme.textMuted,
                             fontSize: 10.5,
                             fontWeight: FontWeight.w700,
@@ -219,10 +261,10 @@ class EqualizerSheet extends StatelessWidget {
                             quarterTurns: 3,
                             child: SliderTheme(
                               data: SliderTheme.of(context).copyWith(
-                                activeTrackColor: accent,
+                                activeTrackColor: effectiveAccent,
                                 inactiveTrackColor: theme.dividerColor,
                                 thumbColor: theme.textPrimary,
-                                overlayColor: accent.withOpacity(0.18),
+                                overlayColor: effectiveAccent.withOpacity(0.18),
                                 trackHeight: 4.5,
                                 thumbShape: const RoundSliderThumbShape(
                                   enabledThumbRadius: 7,
@@ -270,7 +312,7 @@ class EqualizerSheet extends StatelessWidget {
                 label: 'Bass Boost',
                 value: player.bassBoostStrength,
                 enabled: player.eqEnabled,
-                accent: accent,
+                accent: effectiveAccent,
                 onChanged: (v) => player.updateBassBoost(v),
               ),
               const SizedBox(height: 4),
@@ -279,7 +321,7 @@ class EqualizerSheet extends StatelessWidget {
                 label: 'Efek Ruang 3D',
                 value: player.virtualizerStrength,
                 enabled: player.eqEnabled,
-                accent: secondary,
+                accent: effectiveSecondary,
                 onChanged: (v) => player.updateVirtualizer(v),
               ),
               const SizedBox(height: 10),

@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/song_model.dart';
 import '../providers/library_provider.dart';
 import '../providers/theme_provider.dart';
@@ -11,8 +13,8 @@ import '../services/ytmusic_service.dart';
 import '../widgets/liquid_background_widget.dart';
 
 /// Zunify v3.0 2-Step Music Taste Onboarding Screen:
-/// Step 0: Pick at least 3 Favorite Artists (with curated starter grid + live YTMusic search + Skip)
-/// Step 1: Pick at least 3 Favorite Songs (auto-tailored from picked artists + live search + Skip)
+/// Step 0: Pick at least 3 Favorite Artists (fast parallel photo hydration + disk URL cache + Skip)
+/// Step 1: Pick at least 3 Favorite Songs (instant progressive suggestions + fast thumbnails + Skip)
 /// Works for brand-new users, 1x prompt for existing users, and editing anytime from Settings.
 class TasteOnboardingScreen extends StatefulWidget {
   final YTMusicService ytMusicService;
@@ -30,6 +32,8 @@ class TasteOnboardingScreen extends StatefulWidget {
 
 class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
   static const int _minRequired = 3;
+  static const String _kArtistThumbDiskCacheKey =
+      'zunify_starter_artist_thumbs_v2';
 
   static const List<Map<String, dynamic>> _starterArtists = [
     {'name': 'Tulus', 'color': 0xFFE57373},
@@ -73,11 +77,34 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
   bool _isSearchingArtists = false;
 
   // Song catalog & search state
+  List<ZunifySong> _cachedTrendingSongs = [];
   List<ZunifySong> _suggestedSongs = [];
   List<ZunifySong> _songSearchResults = [];
   bool _isLoadingSuggestedSongs = false;
   bool _isSearchingSongs = false;
   bool _isSaving = false;
+
+  /// Converts oversized 1200px album/artist URLs to crisp lightweight ~226px thumbnails
+  /// (~10-15 KB instead of ~400 KB) so avatars & song covers load almost instantaneously!
+  String _fastThumbUrl(String raw) {
+    final url = raw.trim();
+    if (url.isEmpty) return '';
+    if (url.contains('googleusercontent.com') || url.contains('ggpht.com')) {
+      final replaced = url.replaceFirst(
+        RegExp(r'=w\d+-h\d+[^\s]*|=s\d+[^\s]*'),
+        '=w226-h226-l90-rj',
+      );
+      if (replaced != url) return replaced;
+      if (!url.contains('=')) return '$url=w226-h226-l90-rj';
+      return url;
+    }
+    if (url.contains('i.ytimg.com')) {
+      return url
+          .replaceAll('maxresdefault.jpg', 'mqdefault.jpg')
+          .replaceAll('sddefault.jpg', 'mqdefault.jpg');
+    }
+    return url;
+  }
 
   @override
   void initState() {
@@ -87,13 +114,13 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
     _selectedSongs.addAll(lib.tasteSeedSongs);
     for (final a in _selectedArtists) {
       if (a.thumbnailUrl.isNotEmpty) {
-        _artistThumbCache[a.name.toLowerCase()] = a.thumbnailUrl;
+        _artistThumbCache[a.name.toLowerCase()] = _fastThumbUrl(a.thumbnailUrl);
       }
       if (a.browseId != null) {
         _artistBrowseIdCache[a.name.toLowerCase()] = a.browseId;
       }
     }
-    unawaited(_hydrateStarterArtistThumbs());
+    unawaited(_initFastHydration());
   }
 
   @override
@@ -103,16 +130,55 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
     super.dispose();
   }
 
-  /// Lightly populates real artist photos from trending charts + batch lookups
-  Future<void> _hydrateStarterArtistThumbs() async {
+  /// 1. Restore cached artist photo URLs from disk in 0ms
+  /// 2. Fetch trending charts (reused immediately in Step 2!) & ALL missing starter artists in fast parallel batches
+  Future<void> _initFastHydration() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedRaw = prefs.getString(_kArtistThumbDiskCacheKey);
+      if (savedRaw != null && savedRaw.isNotEmpty) {
+        final decoded = jsonDecode(savedRaw);
+        if (decoded is Map) {
+          bool restored = false;
+          decoded.forEach((k, v) {
+            final key = k.toString().toLowerCase();
+            final val = v?.toString() ?? '';
+            if (key.isNotEmpty &&
+                val.isNotEmpty &&
+                !_artistThumbCache.containsKey(key)) {
+              _artistThumbCache[key] = _fastThumbUrl(val);
+              restored = true;
+            }
+          });
+          if (restored && mounted) setState(() {});
+        }
+      }
+    } catch (_) {}
+
+    // Fire chart warm-up (for instant Step 2 + instant artist hits) AND parallel artist photo fetch together
+    unawaited(_warmTrendingCharts());
+    unawaited(_hydrateAllStarterArtistsParallel());
+  }
+
+  Future<void> _warmTrendingCharts() async {
     try {
       final charts = await Future.wait([
-        widget.ytMusicService.getTrendingIndonesia(),
-        widget.ytMusicService.getTrendingGlobal(),
+        widget.ytMusicService
+            .getTrendingIndonesia()
+            .catchError((_) => <ZunifySong>[]),
+        widget.ytMusicService
+            .getTrendingGlobal()
+            .catchError((_) => <ZunifySong>[]),
       ]);
-      final all = [...charts[0], ...charts[1]];
+      final merged = <ZunifySong>[];
+      final seen = <String>{};
+      for (final s in [...charts[0], ...charts[1]]) {
+        if (seen.add(s.videoId)) merged.add(s);
+      }
+      _cachedTrendingSongs = merged;
+
       bool changed = false;
-      for (final s in all) {
+      for (final s in merged) {
         final primary = s.artist
             .split(RegExp(r',|&| x | feat\.?| ft\.?', caseSensitive: false))
             .first
@@ -121,45 +187,75 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
         if (primary.isNotEmpty &&
             s.thumbnailUrl.isNotEmpty &&
             !_artistThumbCache.containsKey(primary)) {
-          _artistThumbCache[primary] = s.highResArtUrl;
+          _artistThumbCache[primary] = _fastThumbUrl(s.thumbnailUrl);
           changed = true;
         }
       }
-      if (changed && mounted) setState(() {});
+      if (changed && mounted) {
+        setState(() {});
+        unawaited(_persistArtistThumbCache());
+      }
+    } catch (_) {}
+  }
 
-      // Fetch first 8 starter artists' official thumbnails cleanly in parallel
-      final toFetch = _starterArtists
-          .map((e) => e['name'] as String)
-          .where((n) => !_artistThumbCache.containsKey(n.toLowerCase()))
-          .take(8)
-          .toList();
-      if (toFetch.isEmpty) return;
-      final fetched = await Future.wait(
-        toFetch.map(
+  Future<void> _hydrateAllStarterArtistsParallel() async {
+    final missing = _starterArtists
+        .map((e) => e['name'] as String)
+        .where((n) => !_artistThumbCache.containsKey(n.toLowerCase()))
+        .toList();
+    if (missing.isEmpty) return;
+
+    // Fetch ALL 24 starter artists in fast 6-wide parallel waves, updating UI progressively
+    const batchSize = 6;
+    for (int start = 0; start < missing.length; start += batchSize) {
+      if (!mounted) return;
+      final batch = missing.sublist(
+        start,
+        (start + batchSize).clamp(0, missing.length),
+      );
+      final results = await Future.wait(
+        batch.map(
           (name) => widget.ytMusicService
               .searchTopArtistMatch(name)
               .catchError((_) => null),
         ),
       );
       bool updated = false;
-      for (int i = 0; i < fetched.length; i++) {
-        final info = fetched[i];
+      for (int i = 0; i < results.length; i++) {
+        final info = results[i];
         if (info != null && info.avatarUrl.isNotEmpty) {
-          final key = toFetch[i].toLowerCase();
-          _artistThumbCache[key] = info.avatarUrl;
+          final key = batch[i].toLowerCase();
+          _artistThumbCache[key] = _fastThumbUrl(info.avatarUrl);
           _artistBrowseIdCache[key] = info.browseId;
           updated = true;
         }
       }
-      if (updated && mounted) setState(() {});
+      if (updated && mounted) {
+        setState(() {});
+      }
+    }
+    unawaited(_persistArtistThumbCache());
+  }
+
+  Future<void> _persistArtistThumbCache() async {
+    try {
+      if (_artistThumbCache.isEmpty) return;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _kArtistThumbDiskCacheKey,
+        jsonEncode(_artistThumbCache),
+      );
     } catch (_) {}
   }
 
   Future<void> _loadSuggestedSongsForStep2() async {
+    // Show cached trending songs immediately (0ms!) while personalized artist songs load in parallel
+    final initial = List<ZunifySong>.from(_cachedTrendingSongs);
     setState(() {
       _isLoadingSuggestedSongs = true;
-      _suggestedSongs = [];
+      _suggestedSongs = initial.take(20).toList();
     });
+
     try {
       final queries = <Future<List<ZunifySong>>>[];
       if (_selectedArtists.isNotEmpty) {
@@ -171,30 +267,36 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
           );
         }
       }
-      queries.add(
-        widget.ytMusicService
-            .getTrendingIndonesia()
-            .catchError((_) => <ZunifySong>[]),
-      );
-      if (_selectedArtists.length < 3) {
+      if (_cachedTrendingSongs.isEmpty) {
         queries.add(
           widget.ytMusicService
-              .getTrendingGlobal()
+              .getTrendingIndonesia()
               .catchError((_) => <ZunifySong>[]),
         );
+        if (_selectedArtists.length < 3) {
+          queries.add(
+            widget.ytMusicService
+                .getTrendingGlobal()
+                .catchError((_) => <ZunifySong>[]),
+          );
+        }
       }
 
       final batches = await Future.wait(queries);
+      final allBatches = <List<ZunifySong>>[
+        ...batches,
+        if (_cachedTrendingSongs.isNotEmpty) _cachedTrendingSongs,
+      ];
+
       final seen = <String>{};
       final merged = <ZunifySong>[];
 
-      // Interleave artist batches so user sees a rich mix from ALL picked artists
       int maxLen = 0;
-      for (final b in batches) {
+      for (final b in allBatches) {
         if (b.length > maxLen) maxLen = b.length;
       }
       for (int idx = 0; idx < maxLen; idx++) {
-        for (final b in batches) {
+        for (final b in allBatches) {
           if (idx < b.length) {
             final s = b[idx];
             if (seen.add(s.videoId)) {
@@ -227,7 +329,10 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
       return;
     }
 
-    _searchDebounce = Timer(const Duration(milliseconds: 360), () {
+    // Trigger rebuild immediately so the clear (X) button appears on the first typed character
+    setState(() {});
+
+    _searchDebounce = Timer(const Duration(milliseconds: 320), () {
       if (_step == 0) {
         _searchArtists(q);
       } else {
@@ -256,14 +361,15 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
       if (topMatch != null && topMatch.name.trim().isNotEmpty) {
         final key = topMatch.name.trim().toLowerCase();
         seen.add(key);
-        if (topMatch.avatarUrl.isNotEmpty) {
-          _artistThumbCache[key] = topMatch.avatarUrl;
+        final fastAv = _fastThumbUrl(topMatch.avatarUrl);
+        if (fastAv.isNotEmpty) {
+          _artistThumbCache[key] = fastAv;
         }
         _artistBrowseIdCache[key] = topMatch.browseId;
         list.add(
           TasteArtistSeed(
             name: topMatch.name.trim(),
-            thumbnailUrl: topMatch.avatarUrl,
+            thumbnailUrl: fastAv,
             browseId: topMatch.browseId,
           ),
         );
@@ -277,13 +383,14 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
         if (primary.isEmpty || primary.toLowerCase() == 'unknown') continue;
         final key = primary.toLowerCase();
         if (seen.add(key)) {
-          if (s.thumbnailUrl.isNotEmpty && !_artistThumbCache.containsKey(key)) {
-            _artistThumbCache[key] = s.highResArtUrl;
+          final fastThumb = _fastThumbUrl(s.thumbnailUrl);
+          if (fastThumb.isNotEmpty && !_artistThumbCache.containsKey(key)) {
+            _artistThumbCache[key] = fastThumb;
           }
           list.add(
             TasteArtistSeed(
               name: primary,
-              thumbnailUrl: _artistThumbCache[key] ?? s.highResArtUrl,
+              thumbnailUrl: _artistThumbCache[key] ?? fastThumb,
             ),
           );
         }
@@ -328,7 +435,7 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
         _selectedArtists.removeAt(idx);
       } else {
         final thumb = artist.thumbnailUrl.isNotEmpty
-            ? artist.thumbnailUrl
+            ? _fastThumbUrl(artist.thumbnailUrl)
             : (_artistThumbCache[k] ?? '');
         _selectedArtists.add(
           TasteArtistSeed(
@@ -369,24 +476,6 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
 
   Future<void> _handleSkip() async {
     HapticFeedback.selectionClick();
-    if (_step == 0 && !widget.isEditingFromSettings) {
-      // Allow skipping directly past Step 1 or straight into Home
-      final lib = context.read<LibraryProvider>();
-      if (_selectedArtists.isNotEmpty) {
-        await lib.saveTastePreferences(
-          artists: _selectedArtists,
-          songs: _selectedSongs,
-        );
-      } else {
-        await lib.markTasteSetupSkipped();
-      }
-      if (mounted && Navigator.canPop(context)) {
-        Navigator.pop(context, true);
-      }
-      return;
-    }
-
-    // Step 1 skip (or editing skip): save whatever was already chosen & finish
     final lib = context.read<LibraryProvider>();
     if (_selectedArtists.isNotEmpty || _selectedSongs.isNotEmpty) {
       await lib.saveTastePreferences(
@@ -457,17 +546,17 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
         primaryColor: accent,
         secondaryColor: theme.secondaryAccentColor,
         baseColor: theme.scaffoldBgColor,
-        intensity: isIpod ? 0.14 : 0.44,
+        intensity: isIpod ? 0.14 : 0.40,
         child: SafeArea(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // Top Navigation & Step Progress + Skip Button
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                padding: const EdgeInsets.fromLTRB(18, 10, 18, 6),
                 child: Row(
                   children: [
-                    if (_step == 1 || widget.isEditingFromSettings)
+                    if (_step == 1 || widget.isEditingFromSettings) ...[
                       IosGlassIconButton(
                         icon: Icons.arrow_back_ios_new_rounded,
                         size: 36,
@@ -483,11 +572,9 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                             Navigator.pop(context);
                           }
                         },
-                      )
-                    else
-                      const SizedBox(width: 4),
-                    if (_step == 1 || widget.isEditingFromSettings)
+                      ),
                       const SizedBox(width: 10),
+                    ],
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -506,7 +593,7 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                             children: [
                               Expanded(
                                 child: Container(
-                                  height: 4,
+                                  height: 4.5,
                                   decoration: BoxDecoration(
                                     color: accent,
                                     borderRadius: BorderRadius.circular(4),
@@ -517,7 +604,7 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                               Expanded(
                                 child: AnimatedContainer(
                                   duration: const Duration(milliseconds: 240),
-                                  height: 4,
+                                  height: 4.5,
                                   decoration: BoxDecoration(
                                     color: _step == 1
                                         ? accent
@@ -547,7 +634,7 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                             color: isBrutal
                                 ? theme.brutalBorderColor
                                 : theme.dividerColor,
-                            width: isBrutal ? 1.6 : 0.9,
+                            width: isBrutal ? 1.5 : 0.9,
                           ),
                         ),
                         child: Text(
@@ -556,7 +643,7 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                               : 'Lewati',
                           style: TextStyle(
                             color: theme.textSecondary,
-                            fontSize: 11.8,
+                            fontSize: 11.6,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
@@ -566,9 +653,9 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                 ),
               ),
 
-              // Editorial Title & Subtitle
+              // Editorial Title & Concise Subtitle
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                padding: const EdgeInsets.fromLTRB(18, 6, 18, 12),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -578,20 +665,20 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                           : 'Pilih Lagu Favoritmu',
                       style: GoogleFonts.plusJakartaSans(
                         color: theme.textPrimary,
-                        fontSize: 25,
+                        fontSize: 24,
                         fontWeight: FontWeight.w900,
-                        letterSpacing: -0.7,
-                        height: 1.1,
+                        letterSpacing: -0.65,
+                        height: 1.12,
                       ),
                     ),
                     const SizedBox(height: 4),
                     Text(
                       _step == 0
-                          ? 'Pilih minimal 3 artis biar algoritma beranda & rekomendasi Zunify langsung cocok sama selera kamu.'
-                          : 'Pilih minimal 3 lagu favorit — daftar ini otomatis diracik dari artis pilihanmu + bisa cari lagu apa saja.',
+                          ? 'Pilih minimal 3 artis agar beranda & rekomendasi langsung pas dengan seleramu.'
+                          : 'Pilih minimal 3 lagu favorit — diracik otomatis dari artis pilihanmu.',
                       style: TextStyle(
                         color: theme.textSecondary,
-                        fontSize: 12.6,
+                        fontSize: 12.4,
                         fontWeight: FontWeight.w500,
                         height: 1.32,
                       ),
@@ -600,7 +687,7 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                 ),
               ),
 
-              // Search Input Bar
+              // Crisp Search Input Bar
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 18),
                 child: Container(
@@ -610,9 +697,9 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                         ? theme.cardBgColor
                         : (isIpod
                             ? const Color(0xFFF3F6FA)
-                            : Colors.white.withOpacity(0.08)),
+                            : Colors.white.withOpacity(0.085)),
                     borderRadius: BorderRadius.circular(
-                      isBrutal ? 13 : (isIpod ? 13 : 16),
+                      isBrutal ? 12 : (isIpod ? 13 : 16),
                     ),
                     border: Border.all(
                       color: isBrutal
@@ -626,15 +713,17 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                   child: TextField(
                     controller: _searchCtrl,
                     onChanged: _onSearchChanged,
+                    textAlignVertical: TextAlignVertical.center,
                     style: TextStyle(
                       color: theme.textPrimary,
-                      fontSize: 14,
+                      fontSize: 13.8,
                       fontWeight: FontWeight.w600,
                     ),
                     decoration: InputDecoration(
+                      isDense: true,
                       border: InputBorder.none,
                       hintText: _step == 0
-                          ? 'Cari artis favorit lain (mis. Sheila On 7, Rich Brian)...'
+                          ? 'Cari artis favorit lain...'
                           : 'Cari judul lagu favoritmu...',
                       hintStyle: TextStyle(
                         color: theme.textMuted,
@@ -664,7 +753,7 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                 ),
               ),
 
-              // Selected Chips Strip
+              // Selected Chips Strip with Mini Thumbnails
               if ((_step == 0 && _selectedArtists.isNotEmpty) ||
                   (_step == 1 && _selectedSongs.isNotEmpty)) ...[
                 const SizedBox(height: 10),
@@ -682,6 +771,13 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                       final label = _step == 0
                           ? _selectedArtists[idx].name
                           : _selectedSongs[idx].title;
+                      final chipThumb = _step == 0
+                          ? (_selectedArtists[idx].thumbnailUrl.isNotEmpty
+                              ? _fastThumbUrl(_selectedArtists[idx].thumbnailUrl)
+                              : (_artistThumbCache[
+                                      _selectedArtists[idx].name.toLowerCase()] ??
+                                  ''))
+                          : _fastThumbUrl(_selectedSongs[idx].thumbnailUrl);
                       return GestureDetector(
                         onTap: () {
                           if (_step == 0) {
@@ -691,12 +787,14 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                           }
                         },
                         child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 5,
+                          padding: EdgeInsets.fromLTRB(
+                            chipThumb.isNotEmpty ? 4 : 10,
+                            3,
+                            9,
+                            3,
                           ),
                           decoration: BoxDecoration(
-                            color: accent.withOpacity(isBrutal ? 1.0 : 0.18),
+                            color: accent.withOpacity(isBrutal ? 1.0 : 0.16),
                             borderRadius: BorderRadius.circular(99),
                             border: Border.all(
                               color: isBrutal
@@ -708,16 +806,30 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              if (chipThumb.isNotEmpty) ...[
+                                ClipOval(
+                                  child: CachedNetworkImage(
+                                    imageUrl: chipThumb,
+                                    width: 22,
+                                    height: 22,
+                                    memCacheWidth: 64,
+                                    fit: BoxFit.cover,
+                                    errorWidget: (_, __, ___) =>
+                                        const SizedBox.shrink(),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
                               ConstrainedBox(
                                 constraints:
-                                    const BoxConstraints(maxWidth: 130),
+                                    const BoxConstraints(maxWidth: 125),
                                 child: Text(
                                   label,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     color: isBrutal ? onAccent : accent,
-                                    fontSize: 11.2,
+                                    fontSize: 11.4,
                                     fontWeight: FontWeight.w800,
                                   ),
                                 ),
@@ -738,7 +850,7 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
               ],
               const SizedBox(height: 12),
 
-              // Main Content Area (Step 0: Artist Grid | Step 1: Song List)
+              // Main Content Area (Step 0: Neat 3-Column Artist Grid | Step 1: Polished Song List)
               Expanded(
                 child: AnimatedSwitcher(
                   duration: const Duration(milliseconds: 220),
@@ -753,7 +865,7 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                 padding: const EdgeInsets.fromLTRB(18, 10, 18, 14),
                 decoration: BoxDecoration(
                   color: theme.scaffoldBgColor.withOpacity(
-                    isBrutal || isIpod ? 0.96 : 0.82,
+                    isBrutal || isIpod ? 0.96 : 0.86,
                   ),
                   border: Border(
                     top: BorderSide(
@@ -889,14 +1001,15 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
 
     return GridView.builder(
       key: ValueKey('artist_grid_${isSearching ? "s" : "d"}'),
-      padding: const EdgeInsets.fromLTRB(18, 4, 18, 20),
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 22),
       physics: const BouncingScrollPhysics(),
+      cacheExtent: 600,
       itemCount: items.length,
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 3,
-        mainAxisSpacing: 16,
+        mainAxisSpacing: 14,
         crossAxisSpacing: 12,
-        childAspectRatio: 0.79,
+        childAspectRatio: 0.74,
       ),
       itemBuilder: (_, idx) {
         final artist = items[idx];
@@ -908,91 +1021,98 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
             .take(2)
             .map((w) => w.isNotEmpty ? w[0].toUpperCase() : '')
             .join();
+        final thumb = _fastThumbUrl(artist.thumbnailUrl);
 
         return GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: () => _toggleArtist(artist),
           child: Column(
             children: [
-              Expanded(
-                child: AspectRatio(
-                  aspectRatio: 1,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        padding: EdgeInsets.all(selected ? 3.5 : 0),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: selected
-                                ? accent
-                                : (theme.isNeoBrutalism
-                                    ? theme.brutalBorderColor
-                                    : theme.dividerColor),
-                            width: selected
-                                ? 2.8
-                                : (theme.isNeoBrutalism ? 1.8 : 1.0),
-                          ),
-                          boxShadow: selected
-                              ? [
-                                  BoxShadow(
-                                    color: accent.withOpacity(0.35),
-                                    blurRadius: 12,
-                                  ),
-                                ]
-                              : null,
+              AspectRatio(
+                aspectRatio: 1,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 170),
+                      padding: EdgeInsets.all(selected ? 3.2 : 0),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: selected
+                              ? accent
+                              : (theme.isNeoBrutalism
+                                  ? theme.brutalBorderColor
+                                  : theme.dividerColor.withOpacity(0.8)),
+                          width: selected
+                              ? 2.6
+                              : (theme.isNeoBrutalism ? 1.8 : 1.0),
                         ),
-                        child: ClipOval(
-                          child: artist.thumbnailUrl.isNotEmpty
-                              ? CachedNetworkImage(
-                                  imageUrl: artist.thumbnailUrl,
-                                  width: double.infinity,
-                                  height: double.infinity,
-                                  memCacheWidth: 200,
-                                  fit: BoxFit.cover,
-                                  errorWidget: (_, __, ___) =>
-                                      _artistMonogram(initials, fallbackColor),
-                                )
-                              : _artistMonogram(initials, fallbackColor),
+                        boxShadow: selected
+                            ? [
+                                BoxShadow(
+                                  color: accent.withOpacity(0.32),
+                                  blurRadius: 12,
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: ClipOval(
+                        child: thumb.isNotEmpty
+                            ? CachedNetworkImage(
+                                imageUrl: thumb,
+                                width: double.infinity,
+                                height: double.infinity,
+                                memCacheWidth: 180,
+                                fadeInDuration:
+                                    const Duration(milliseconds: 140),
+                                fit: BoxFit.cover,
+                                placeholder: (_, __) =>
+                                    _artistMonogram(initials, fallbackColor),
+                                errorWidget: (_, __, ___) =>
+                                    _artistMonogram(initials, fallbackColor),
+                              )
+                            : _artistMonogram(initials, fallbackColor),
+                      ),
+                    ),
+                    if (selected)
+                      Positioned(
+                        right: 2,
+                        bottom: 2,
+                        child: Container(
+                          width: 24,
+                          height: 24,
+                          decoration: BoxDecoration(
+                            color: accent,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: theme.scaffoldBgColor,
+                              width: 2.0,
+                            ),
+                          ),
+                          child: Icon(
+                            Icons.check_rounded,
+                            size: 14,
+                            color: onAccent,
+                          ),
                         ),
                       ),
-                      if (selected)
-                        Positioned(
-                          right: 2,
-                          bottom: 2,
-                          child: Container(
-                            width: 24,
-                            height: 24,
-                            decoration: BoxDecoration(
-                              color: accent,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: theme.scaffoldBgColor,
-                                width: 2.0,
-                              ),
-                            ),
-                            child: Icon(
-                              Icons.check_rounded,
-                              size: 14,
-                              color: onAccent,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 6),
-              Text(
-                artist.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: GoogleFonts.plusJakartaSans(
-                  color: selected ? accent : theme.textPrimary,
-                  fontSize: 12.0,
-                  fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+              const SizedBox(height: 7),
+              Expanded(
+                child: Text(
+                  artist.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.plusJakartaSans(
+                    color: selected ? accent : theme.textPrimary,
+                    fontSize: 11.8,
+                    height: 1.18,
+                    fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+                  ),
                 ),
               ),
             ],
@@ -1016,7 +1136,7 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
         initials.isEmpty ? '♪' : initials,
         style: GoogleFonts.plusJakartaSans(
           color: Colors.white,
-          fontSize: 22,
+          fontSize: 21,
           fontWeight: FontWeight.w900,
           letterSpacing: -0.5,
         ),
@@ -1026,7 +1146,10 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
 
   Widget _buildSongStep(ThemeProvider theme, Color accent, Color onAccent) {
     final isSearching = _searchCtrl.text.trim().isNotEmpty;
-    if (_isSearchingSongs || (!isSearching && _isLoadingSuggestedSongs)) {
+    final list = isSearching ? _songSearchResults : _suggestedSongs;
+
+    if (_isSearchingSongs ||
+        (!isSearching && _isLoadingSuggestedSongs && list.isEmpty)) {
       return Center(
         key: const ValueKey('songs_loading'),
         child: Column(
@@ -1047,7 +1170,6 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
       );
     }
 
-    final list = isSearching ? _songSearchResults : _suggestedSongs;
     if (list.isEmpty) {
       return Center(
         key: const ValueKey('songs_empty'),
@@ -1062,117 +1184,172 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
     final isBrutal = theme.isNeoBrutalism;
     final isIpod = theme.isClassicIpod;
 
-    return ListView.separated(
+    return Column(
       key: ValueKey('song_list_${isSearching ? "s" : "d"}'),
-      padding: const EdgeInsets.fromLTRB(18, 2, 18, 20),
-      physics: const BouncingScrollPhysics(),
-      itemCount: list.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (_, idx) {
-        final song = list[idx];
-        final selected = _isSongSelected(song.videoId);
-        return GestureDetector(
-          onTap: () => _toggleSong(song),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: selected
-                  ? accent.withOpacity(isBrutal ? 0.24 : 0.16)
-                  : (isBrutal
-                      ? theme.cardBgColor
-                      : (isIpod
-                          ? const Color(0xFFF5F8FB)
-                          : Colors.white.withOpacity(0.055))),
-              borderRadius: BorderRadius.circular(isBrutal ? 12 : 14),
-              border: Border.all(
-                color: selected
-                    ? (isBrutal ? theme.brutalBorderColor : accent)
-                    : (isBrutal ? theme.brutalBorderColor : theme.dividerColor),
-                width: selected ? (isBrutal ? 2.0 : 1.4) : (isBrutal ? 1.5 : 0.8),
+      children: [
+        if (!isSearching && _isLoadingSuggestedSongs)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(99),
+              child: LinearProgressIndicator(
+                minHeight: 2.5,
+                color: accent,
+                backgroundColor: theme.dividerColor.withOpacity(0.4),
               ),
-              boxShadow: selected && isBrutal
-                  ? [
-                      BoxShadow(
-                        color: theme.brutalShadowColor,
-                        blurRadius: 0,
-                        offset: const Offset(2.5, 2.5),
-                      ),
-                    ]
-                  : null,
             ),
-            child: Row(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(9),
-                  child: CachedNetworkImage(
-                    imageUrl: song.thumbnailUrl,
-                    width: 48,
-                    height: 48,
-                    memCacheWidth: 140,
-                    fit: BoxFit.cover,
-                    errorWidget: (_, __, ___) => Container(
-                      width: 48,
-                      height: 48,
-                      color: theme.subtleFill,
-                      child: Icon(
-                        Icons.music_note_rounded,
-                        color: theme.textMuted,
-                      ),
-                    ),
+          ),
+        Expanded(
+          child: ListView.separated(
+            padding: const EdgeInsets.fromLTRB(18, 2, 18, 22),
+            physics: const BouncingScrollPhysics(),
+            cacheExtent: 600,
+            itemCount: list.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 8),
+            itemBuilder: (_, idx) {
+              final song = list[idx];
+              final selected = _isSongSelected(song.videoId);
+              final thumb = _fastThumbUrl(song.thumbnailUrl);
+
+              return GestureDetector(
+                onTap: () => _toggleSong(song),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 9,
                   ),
-                ),
-                const SizedBox(width: 11),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? accent.withOpacity(isBrutal ? 0.22 : 0.15)
+                        : (isBrutal
+                            ? theme.cardBgColor
+                            : (isIpod
+                                ? const Color(0xFFF5F8FB)
+                                : Colors.white.withOpacity(0.055))),
+                    borderRadius: BorderRadius.circular(isBrutal ? 12 : 14),
+                    border: Border.all(
+                      color: selected
+                          ? (isBrutal ? theme.brutalBorderColor : accent)
+                          : (isBrutal
+                              ? theme.brutalBorderColor
+                              : theme.dividerColor),
+                      width: selected
+                          ? (isBrutal ? 2.0 : 1.4)
+                          : (isBrutal ? 1.5 : 0.8),
+                    ),
+                    boxShadow: selected && isBrutal
+                        ? [
+                            BoxShadow(
+                              color: theme.brutalShadowColor,
+                              blurRadius: 0,
+                              offset: const Offset(2.5, 2.5),
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: Row(
                     children: [
-                      Text(
-                        song.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.plusJakartaSans(
-                          color: theme.textPrimary,
-                          fontSize: 13.6,
-                          fontWeight: FontWeight.w800,
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: thumb.isNotEmpty
+                            ? CachedNetworkImage(
+                                imageUrl: thumb,
+                                width: 50,
+                                height: 50,
+                                memCacheWidth: 150,
+                                fadeInDuration:
+                                    const Duration(milliseconds: 140),
+                                fit: BoxFit.cover,
+                                placeholder: (_, __) => Container(
+                                  width: 50,
+                                  height: 50,
+                                  color: theme.subtleFill,
+                                  child: Icon(
+                                    Icons.music_note_rounded,
+                                    color: theme.textMuted.withOpacity(0.6),
+                                    size: 20,
+                                  ),
+                                ),
+                                errorWidget: (_, __, ___) => Container(
+                                  width: 50,
+                                  height: 50,
+                                  color: theme.subtleFill,
+                                  child: Icon(
+                                    Icons.music_note_rounded,
+                                    color: theme.textMuted,
+                                    size: 20,
+                                  ),
+                                ),
+                              )
+                            : Container(
+                                width: 50,
+                                height: 50,
+                                color: theme.subtleFill,
+                                child: Icon(
+                                  Icons.music_note_rounded,
+                                  color: theme.textMuted,
+                                  size: 20,
+                                ),
+                              ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              song.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.plusJakartaSans(
+                                color: theme.textPrimary,
+                                fontSize: 13.6,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.2,
+                              ),
+                            ),
+                            const SizedBox(height: 2.5),
+                            Text(
+                              song.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: theme.textSecondary,
+                                fontSize: 11.6,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        song.artist,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: theme.textSecondary,
-                          fontSize: 11.6,
-                          fontWeight: FontWeight.w600,
+                      const SizedBox(width: 10),
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        width: 26,
+                        height: 26,
+                        decoration: BoxDecoration(
+                          color: selected ? accent : Colors.transparent,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: selected
+                                ? accent
+                                : theme.textMuted.withOpacity(0.55),
+                            width: 1.8,
+                          ),
                         ),
+                        child: selected
+                            ? Icon(Icons.check_rounded, size: 15, color: onAccent)
+                            : null,
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    color: selected ? accent : Colors.transparent,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: selected ? accent : theme.textMuted.withOpacity(0.5),
-                      width: 1.8,
-                    ),
-                  ),
-                  child: selected
-                      ? Icon(Icons.check_rounded, size: 15, color: onAccent)
-                      : null,
-                ),
-              ],
-            ),
+              );
+            },
           ),
-        );
-      },
+        ),
+      ],
     );
   }
 }

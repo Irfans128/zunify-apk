@@ -53,11 +53,34 @@ class _AudioOutputSheet extends StatefulWidget {
 
 class _AudioOutputSheetState extends State<_AudioOutputSheet> {
   double? _draggingVolume;
+  String? _switchTipMessage;
 
   @override
   void initState() {
     super.initState();
     unawaited(AudioOutputService.instance.refresh());
+  }
+
+  Future<void> _triggerOutputSwitch() async {
+    HapticFeedback.lightImpact();
+    final mode = await AudioOutputService.instance.openSystemOutputSwitcher();
+    if (!mounted) return;
+    if (mode == 'volume_panel') {
+      setState(() {
+        _switchTipMessage =
+            'Di HP ini, pilih output (TWS / Speaker) lewat tombol Output Media di Panel Volume atau Control Center / Notifikasi Pemutar.';
+      });
+    } else if (mode == 'bluetooth_settings') {
+      setState(() {
+        _switchTipMessage =
+            'Matikan / pilih perangkat audio Bluetooth di Pengaturan Bluetooth untuk pindah suara.';
+      });
+    } else if (mode == 'none') {
+      setState(() {
+        _switchTipMessage =
+            'Tarik panel notifikasi atas lalu ketuk ikon Output Media di kartu pemutar Zunify untuk pindah TWS ↔ Speaker HP.';
+      });
+    }
   }
 
   @override
@@ -364,11 +387,7 @@ class _AudioOutputSheetState extends State<_AudioOutputSheet> {
                             children: [
                               InkWell(
                                 borderRadius: BorderRadius.circular(14),
-                                onTap: () async {
-                                  HapticFeedback.selectionClick();
-                                  await AudioOutputService.instance
-                                      .openSystemOutputSwitcher();
-                                },
+                                onTap: _triggerOutputSwitch,
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 13,
@@ -479,11 +498,7 @@ class _AudioOutputSheetState extends State<_AudioOutputSheet> {
                           flex: 3,
                           child: IosSpringButton(
                             borderRadius: isBrutal ? 12 : 16,
-                            onTap: () async {
-                              HapticFeedback.lightImpact();
-                              await AudioOutputService.instance
-                                  .openSystemOutputSwitcher();
-                            },
+                            onTap: _triggerOutputSwitch,
                             child: Container(
                               height: 44,
                               alignment: Alignment.center,
@@ -579,6 +594,48 @@ class _AudioOutputSheetState extends State<_AudioOutputSheet> {
                         ),
                       ],
                     ),
+                    if (_switchTipMessage != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: theme.subtleFill,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: isBrutal
+                                ? theme.brutalBorderColor
+                                : theme.dividerColor,
+                            width: isBrutal ? 1.4 : 0.8,
+                          ),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.info_outline_rounded,
+                              size: 16,
+                              color: accent,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _switchTipMessage!,
+                                style: TextStyle(
+                                  color: theme.textSecondary,
+                                  fontSize: 11.2,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.32,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               );
