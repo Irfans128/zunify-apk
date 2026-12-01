@@ -20,9 +20,9 @@ android {
     signingConfigs {
         create("release") {
             storeFile = file("zunify-release.p12")
-            storePassword = System.getenv("ZUNIFY_STORE_PASSWORD") ?: "zunifyfannz"
-            keyAlias = System.getenv("ZUNIFY_KEY_ALIAS") ?: "zunify_fannz"
-            keyPassword = System.getenv("ZUNIFY_KEY_PASSWORD") ?: "zunifyfannz"
+            storePassword = System.getenv("ZUNIFY_STORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "zunifyfannz"
+            keyAlias = System.getenv("ZUNIFY_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "zunify_fannz"
+            keyPassword = System.getenv("ZUNIFY_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "zunifyfannz"
             storeType = "PKCS12"
         }
     }
