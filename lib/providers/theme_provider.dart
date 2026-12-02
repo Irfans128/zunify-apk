@@ -173,15 +173,24 @@ class ThemeProvider extends ChangeNotifier {
     return activePreset.primary;
   }
 
-  /// High-legibility version of accentColor when used as bare text/icon on cream paper
+  /// High-legibility version of accentColor on both Light cream paper and Dark/OLED surfaces
   Color get accentText {
     final c = accentColor;
-    if (!isLightCanvas) return c;
     final hsl = HSLColor.fromColor(c);
-    if (hsl.lightness > 0.36) {
+    if (isLightCanvas) {
+      if (hsl.lightness > 0.36) {
+        return hsl
+            .withSaturation((hsl.saturation + 0.12).clamp(0.55, 0.95))
+            .withLightness(0.32)
+            .toColor();
+      }
+      return c;
+    }
+    // Dark canvas: lift overly dark dynamic album colors so labels/icons stay crisp
+    if (hsl.lightness < 0.60) {
       return hsl
-          .withSaturation((hsl.saturation + 0.12).clamp(0.55, 0.95))
-          .withLightness(0.32)
+          .withSaturation(hsl.saturation.clamp(0.45, 0.88))
+          .withLightness(0.66)
           .toColor();
     }
     return c;
@@ -205,71 +214,71 @@ class ThemeProvider extends ChangeNotifier {
   Color get scaffoldBgColor {
     if (isClassicIpod) {
       return _oledPureBlack
-          ? const Color(0xFF101115) // Matte Black iPod Classic
+          ? const Color(0xFF0A0B0F) // Deep Matte Obsidian iPod Classic
           : const Color(0xFFE7EAEE); // Brushed Silver iPod Chassis
     }
     if (isNeoBrutalism) {
       return _oledPureBlack
-          ? const Color(0xFF16171D)
+          ? const Color(0xFF0D0F14) // Deep Obsidian Neo-Brutalist Dark
           : const Color(0xFFFAF4E6); // Warm cream paper canvas
     }
-    return _oledPureBlack ? const Color(0xFF000000) : const Color(0xFF060A15);
+    return _oledPureBlack ? const Color(0xFF000000) : const Color(0xFF07090F);
   }
 
   Color get cardBgColor {
     if (isClassicIpod) {
       return _oledPureBlack
-          ? const Color(0xFF191B22)
+          ? const Color(0xFF14171F)
           : const Color(0xFFF7F9FC);
     }
     if (isLightCanvas) return const Color(0xFFFFFDF8);
-    if (isNeoBrutalism) return const Color(0xFF232530);
-    return _oledPureBlack ? const Color(0xFF0B0D13) : const Color(0xFF121622);
+    if (isNeoBrutalism) return const Color(0xFF171A22);
+    return _oledPureBlack ? const Color(0xFF0C0E13) : const Color(0xFF111520);
   }
 
   Color get sheetBgColor {
     if (isClassicIpod) {
       return _oledPureBlack
-          ? const Color(0xFF14161C)
+          ? const Color(0xFF11131A)
           : const Color(0xFFECEFF3);
     }
     if (isLightCanvas) return const Color(0xFFFAF4E6);
-    if (isNeoBrutalism) return const Color(0xFF1D1F29);
-    return _oledPureBlack ? const Color(0xFF0B0D14) : const Color(0xFF101420);
+    if (isNeoBrutalism) return const Color(0xFF13161E);
+    return _oledPureBlack ? const Color(0xFF090B0F) : const Color(0xFF0E121D);
   }
 
   Color get ipodWheelBg =>
-      isLightCanvas ? const Color(0xFFFFFFFF) : const Color(0xFF1F222B);
+      isLightCanvas ? const Color(0xFFFFFFFF) : const Color(0xFF1B1E27);
   Color get ipodWheelBorder =>
-      isLightCanvas ? const Color(0xFFD0D5DD) : const Color(0xFF343846);
+      isLightCanvas ? const Color(0xFFD0D5DD) : const Color(0xFF2D3240);
   Color get ipodCenterBtnBg =>
-      isLightCanvas ? const Color(0xFFE2E6EC) : const Color(0xFF12141A);
+      isLightCanvas ? const Color(0xFFE2E6EC) : const Color(0xFF101218);
 
   Color get textPrimary =>
-      isLightCanvas ? const Color(0xFF111111) : Colors.white;
+      isLightCanvas ? const Color(0xFF111111) : const Color(0xFFF6F7FB);
 
   Color get textSecondary => isLightCanvas
       ? const Color(0xFF3A3A44)
-      : Colors.white.withOpacity(0.74);
+      : const Color(0xFFB8BECD);
 
   Color get textMuted => isLightCanvas
       ? const Color(0xFF6B6B76)
-      : Colors.white.withOpacity(0.54);
+      : const Color(0xFF838A9C);
 
   Color get subtleFill => isLightCanvas
       ? const Color(0xFF111111).withOpacity(0.06)
-      : Colors.white.withOpacity(0.07);
+      : Colors.white.withOpacity(_oledPureBlack ? 0.06 : 0.075);
 
   Color get dividerColor => isLightCanvas
       ? const Color(0xFF111111).withOpacity(0.14)
-      : Colors.white.withOpacity(0.09);
+      : Colors.white.withOpacity(_oledPureBlack ? 0.10 : 0.095);
 
   Color get brutalBorderColor => isLightCanvas
       ? const Color(0xFF111111)
-      : Colors.white.withOpacity(0.88);
+      : const Color(0xFF3B4152);
 
   Color get brutalShadowColor =>
-      isLightCanvas ? const Color(0xFF111111) : const Color(0xFF050608);
+      isLightCanvas ? const Color(0xFF111111) : const Color(0xFF030406);
 
   Future<void> loadPreferences() async {
     final prefs = await SharedPreferences.getInstance();
@@ -462,8 +471,8 @@ class ThemeProvider extends ChangeNotifier {
           hueShift: sameHue ? 34.0 : 0.0,
         );
         final ambientVibrant = HSLColor.fromColor(boostedPrimary)
-            .withSaturation(0.78)
-            .withLightness(0.56)
+            .withSaturation(0.68)
+            .withLightness(0.48)
             .toColor();
         final entry = _CachedPalettePair(
           ambient: ambientVibrant,

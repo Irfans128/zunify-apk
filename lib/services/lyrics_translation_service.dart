@@ -713,13 +713,26 @@ class LyricsTranslationService {
       if (rawLyricsList == null || rawLyricsList.isEmpty) return const [];
 
       final parsedLines = <LyricLine>[];
+      final rawSingers = <String?>[];
+      final partIndices = <int?>[];
+      final bool isMultiSinger = _isKnownMultiSingerTrack(artist, title);
+
       for (final item in rawLyricsList) {
         final m = item as Map<String, dynamic>;
+        final elem = m['element'] as Map<String, dynamic>?;
+        final rawSinger = elem?['singer']?.toString().trim().toLowerCase() ?? '';
+
+        // Skip non-main / background vocalists (pengisi suara tambahan, e.g. v2000 / isBackground)
+        if (m['isBackground'] == true ||
+            elem?['isBackground'] == true ||
+            rawSinger == 'other' ||
+            RegExp(r'^v[2-9]000$').hasMatch(rawSinger)) {
+          continue;
+        }
+
         final timeMs = (m['time'] as num?)?.toInt() ?? 0;
         final durMs = (m['duration'] as num?)?.toInt() ?? 3000;
         final rawText = (m['text'] ?? '').toString();
-        final cleanedText = _cleanAndSanitizeLyricText(rawText);
-        if (cleanedText.isEmpty) continue;
 
         final syllabus = m['syllabus'] as List<dynamic>? ?? const [];
         final mergedWords = <LyricWord>[];
@@ -729,6 +742,8 @@ class LyricsTranslationService {
 
         for (final syl in syllabus) {
           final sm = syl as Map<String, dynamic>;
+          // Exclude background vocal syllables so only main singer vocals appear
+          if (sm['isBackground'] == true) continue;
           final sText = (sm['text'] ?? '').toString();
           if (sText.isEmpty) continue;
           final sStart = (sm['time'] as num?)?.toInt() ?? timeMs;
@@ -775,18 +790,15 @@ class LyricsTranslationService {
           }
         }
 
-        final elem = m['element'] as Map<String, dynamic>?;
-        final rawSinger = elem?['singer']?.toString().toLowerCase() ?? '';
-        String? vocalAgent;
-        if (rawSinger == 'v1' || rawSinger == '1') {
-          vocalAgent = 'v1';
-        } else if (rawSinger == 'v2' || rawSinger == '2' || rawSinger == 'v3') {
-          vocalAgent = 'v2';
-        } else if (rawSinger.contains('all') ||
-            rawSinger.contains('group') ||
-            rawSinger == 'v1000') {
-          vocalAgent = 'group';
-        }
+        // Prefer main-only joined syllabus text when available (strips trailing "(backing vocal)"!)
+        final leadTextSource = mergedWords.isNotEmpty
+            ? mergedWords.map((w) => w.text).join(' ')
+            : _stripTrailingParentheticalBacking(rawText);
+        final cleanedText = _cleanAndSanitizeLyricText(leadTextSource);
+        if (cleanedText.isEmpty) continue;
+
+        rawSingers.add(rawSinger.isNotEmpty ? rawSinger : null);
+        partIndices.add((elem?['songPartIndex'] as num?)?.toInt());
 
         parsedLines.add(
           LyricLine(
@@ -794,13 +806,20 @@ class LyricsTranslationService {
             endTimeMs: timeMs + (durMs > 300 ? durMs : 2800),
             originalText: cleanedText,
             words: mergedWords,
-            vocalAgent: vocalAgent,
+            vocalAgent: null,
             hasExactWordTiming: mergedWords.length > 1,
           ),
         );
       }
 
-      final finalized = _finalizeWordTimingsAndInterludes(parsedLines);
+      final assignedLines = _assignAlternatingVocalSides(
+        parsedLines,
+        rawAgents: rawSingers,
+        sectionIndices: partIndices,
+        isKnownMultiSinger: isMultiSinger,
+      );
+
+      final finalized = _finalizeWordTimingsAndInterludes(assignedLines);
       if (finalized.isEmpty) return const [];
 
       final estimatedDur = finalized.last.timestamp.inSeconds + 15;
@@ -854,7 +873,11 @@ class LyricsTranslationService {
       final ttml = decoded['ttml']?.toString() ?? '';
       if (ttml.isEmpty) return const [];
 
-      final lines = _parseTtmlFormat(ttml);
+      final lines = _parseTtmlFormat(
+        ttml,
+        artistName: artist,
+        songTitle: title,
+      );
       if (lines.isEmpty) return const [];
 
       final estimatedDur = lines.last.timestamp.inSeconds + 16;
@@ -887,11 +910,173 @@ class LyricsTranslationService {
     }
   }
 
-  List<LyricLine> _parseTtmlFormat(String ttml) {
-    final lines = <LyricLine>[];
+  static final RegExp _knownMultiVocalGroupRegex = RegExp(
+    r'\b(one direction|bts|blackpink|twice|newjeans|seventeen|exo|stray kids|enhypen|txt|tomorrow x together|aespa|ive|le sserafim|itzy|red velvet|nct|bigbang|2ne1|babymonster|illit|treasure|katseye|westlife|backstreet boys|little mix|fifth harmony|pentatonix|nsync|boyz ii men|linkin park|jkt48|gac|ran|hivi|project pop|maliq|tbi|the script|rascal flatts|clean bandit|the chainsmokers|silk sonic|daft punk)\b',
+    caseSensitive: false,
+  );
 
-    // 1. Parse <ttm:agent type="person|group" xml:id="v1"/> declarations for duet side mapping
+  bool _isKnownMultiSingerTrack(String artist, String title) {
+    final combined = '$artist $title';
+    if (_knownMultiVocalGroupRegex.hasMatch(combined)) return true;
+    if (RegExp(r'\b(feat\.?|ft\.?|with|duet|vs\.?)\b', caseSensitive: false)
+        .hasMatch(combined)) {
+      return true;
+    }
+    if (artist.contains(',') ||
+        artist.contains('&') ||
+        RegExp(r'\s+x\s+', caseSensitive: false).hasMatch(artist)) {
+      return true;
+    }
+    return false;
+  }
+
+  String _stripTrailingParentheticalBacking(String text) {
+    // Strip trailing "(backing echo)" when main text precedes it cleanly
+    final stripped = text
+        .replaceAll(RegExp(r'\s*\([^)]{2,60}\)\s*$'), '')
+        .trim();
+    return stripped.length >= 3 ? stripped : text.trim();
+  }
+
+  /// Balanced HTML/XML stripper for Apple Music `<span ttm:role="x-bg">...</span>`
+  /// that properly handles nested syllable `<span>` children without leaking text!
+  String _stripNestedXBgSpans(String html) {
+    final openBgRe = RegExp(
+      r'<span\b[^>]*ttm:role="x-bg"[^>]*>',
+      caseSensitive: false,
+    );
+    final anySpanRe = RegExp(r'<span\b[^>]*>|</span>', caseSensitive: false);
+
+    String current = html;
+    while (true) {
+      final startMatch = openBgRe.firstMatch(current);
+      if (startMatch == null) break;
+
+      int depth = 1;
+      int cutEnd = current.length;
+      for (final m in anySpanRe.allMatches(current, startMatch.end)) {
+        final token = m.group(0)!.toLowerCase();
+        if (token.startsWith('</span')) {
+          depth--;
+          if (depth == 0) {
+            cutEnd = m.end;
+            break;
+          }
+        } else {
+          depth++;
+        }
+      }
+      current = '${current.substring(0, startMatch.start)} ${current.substring(cutEnd)}';
+    }
+    return current;
+  }
+
+  /// Dynamically maps ANY number of singers (`v1`, `v2`, `v3`, `v4`, `v5`...) so
+  /// EVERY singer handoff alternates cleanly left (`v1`) <-> right (`v2`), while
+  /// group choruses (`group`) stay centered.
+  /// Also handles multi-singer group/duet tracks (e.g. One Direction - "18") whose
+  /// TTML/LyricsPlus lacks explicit `ttm:agent` tags by alternating on section/div
+  /// handoffs and overlapping vocal lines!
+  List<LyricLine> _assignAlternatingVocalSides(
+    List<LyricLine> lines, {
+    required List<String?> rawAgents,
+    required List<int?> sectionIndices,
+    required bool isKnownMultiSinger,
+    Set<String> groupAgentIds = const {},
+  }) {
+    if (lines.isEmpty) return lines;
+
+    bool isGroupAgent(String? raw) {
+      if (raw == null || raw.isEmpty) return false;
+      final lower = raw.toLowerCase();
+      return groupAgentIds.contains(raw) ||
+          lower == 'v1000' ||
+          lower.contains('group') ||
+          lower.contains('all');
+    }
+
+    final distinctPersons = <String>{};
+    for (final a in rawAgents) {
+      if (a != null && a.isNotEmpty && !isGroupAgent(a)) {
+        distinctPersons.add(a);
+      }
+    }
+
+    // Case A: Explicit multi-singer tags (2, 3, 4, 5+ singers like Night Changes!)
+    if (distinctPersons.length >= 2) {
+      String? lastPerson;
+      String currentSide = 'v1';
+      final out = <LyricLine>[];
+      for (int i = 0; i < lines.length; i++) {
+        final raw = i < rawAgents.length ? rawAgents[i] : null;
+        String? mapped;
+        if (isGroupAgent(raw)) {
+          mapped = 'group';
+        } else if (raw != null && raw.isNotEmpty) {
+          if (lastPerson == null) {
+            currentSide = 'v1';
+            lastPerson = raw;
+          } else if (raw != lastPerson) {
+            currentSide = currentSide == 'v1' ? 'v2' : 'v1';
+            lastPerson = raw;
+          }
+          mapped = currentSide;
+        }
+        out.add(lines[i].copyWith(vocalAgent: mapped));
+      }
+      return out;
+    }
+
+    // Case B: Known multi-singer group or duet (e.g. One Direction - "18")
+    // whose provider omitted `ttm:agent` -> alternate sides across song sections
+    // (`<div>` / `songPartIndex`) and overlapping call-and-response vocal lines!
+    if (isKnownMultiSinger && distinctPersons.isEmpty) {
+      final distinctSections = sectionIndices.whereType<int>().toSet();
+      if (distinctSections.length >= 2) {
+        int? lastSection;
+        String currentSide = 'v1';
+        int prevEndMs = -1;
+        final out = <LyricLine>[];
+
+        for (int i = 0; i < lines.length; i++) {
+          final line = lines[i];
+          final sec = i < sectionIndices.length ? sectionIndices[i] : null;
+          final startMs = line.timestamp.inMilliseconds;
+          final overlapsPrev = prevEndMs > 0 && startMs < (prevEndMs - 250);
+
+          if (lastSection == null) {
+            currentSide = 'v1';
+            lastSection = sec;
+          } else if ((sec != null && sec != lastSection) || overlapsPrev) {
+            currentSide = currentSide == 'v1' ? 'v2' : 'v1';
+            if (sec != null) lastSection = sec;
+          }
+          prevEndMs = line.endTimeMs ?? (startMs + 2500);
+          out.add(line.copyWith(vocalAgent: currentSide));
+        }
+        return out;
+      }
+    }
+
+    // Single main singer: keep clean without fake duet splitting
+    return lines;
+  }
+
+  List<LyricLine> _parseTtmlFormat(
+    String ttml, {
+    String artistName = '',
+    String songTitle = '',
+  }) {
+    final lines = <LyricLine>[];
+    final rawAgents = <String?>[];
+    final sectionIndices = <int?>[];
+
+    // 1. Parse <ttm:agent type="person|group|other" xml:id="..."/> declarations
+    //    - type="person" -> Main singers (v1, v2, v3, v4, v5...)
+    //    - type="group"  -> Group chorus (v1000)
+    //    - type="other"  -> Non-main voice / choir / voiceover (v2000...) -> EXCLUDED!
     final groupAgentIds = <String>{};
+    final otherAgentIds = <String>{};
     final personAgentOrder = <String>[];
     final agentRegExp = RegExp(r'<ttm:agent([^>]*)/?>', caseSensitive: false);
     final typeAttr = RegExp(r'type="([^"]+)"', caseSensitive: false);
@@ -901,38 +1086,35 @@ class LyricsTranslationService {
       final id = idAttr.firstMatch(attrs)?.group(1)?.trim();
       final type = typeAttr.firstMatch(attrs)?.group(1)?.trim().toLowerCase();
       if (id == null || id.isEmpty) continue;
-      if (type == 'group' || type == 'other') {
+      if (type == 'other' || RegExp(r'^v[2-9]000$').hasMatch(id.toLowerCase())) {
+        otherAgentIds.add(id);
+      } else if (type == 'group' || id.toLowerCase() == 'v1000') {
         groupAgentIds.add(id);
       } else if (!personAgentOrder.contains(id)) {
         personAgentOrder.add(id);
       }
     }
 
-    String? normalizeTtmlAgent(String? rawAgent) {
-      if (rawAgent == null || rawAgent.isEmpty) return null;
-      if (groupAgentIds.contains(rawAgent) || rawAgent == 'v1000') {
-        return 'group';
-      }
-      if (personAgentOrder.isNotEmpty) {
-        final idx = personAgentOrder.indexOf(rawAgent);
-        if (idx == 0) return 'v1';
-        if (idx >= 1) return 'v2';
-      }
-      if (rawAgent == 'v1') return 'v1';
-      if (rawAgent == 'v2' || rawAgent == 'v3') return 'v2';
-      return 'group';
-    }
-
     final pRegExp = RegExp(r'<p([^>]*)>(.*?)</p>', dotAll: true);
-    final bgSpanRegExp = RegExp(
-      r'<span[^>]*ttm:role="x-bg"[^>]*>(.*?)</span>',
-      dotAll: true,
-      caseSensitive: false,
-    );
+    final divOpenRegExp = RegExp(r'<div\b[^>]*>', caseSensitive: false);
     final spanRegExp = RegExp(r'<span([^>]*)>(.*?)</span>', dotAll: true);
     final beginAttr = RegExp(r'begin="([^"]+)"');
     final endAttr = RegExp(r'end="([^"]+)"');
     final pAgentAttr = RegExp(r'ttm:agent="([^"]+)"', caseSensitive: false);
+
+    // Pre-compute byte offsets of <div> section boundaries for section-aware multi-singer fallback
+    final divStarts = divOpenRegExp.allMatches(ttml).map((m) => m.start).toList();
+    int sectionForOffset(int offset) {
+      int sec = 0;
+      for (int i = 0; i < divStarts.length; i++) {
+        if (divStarts[i] <= offset) {
+          sec = i;
+        } else {
+          break;
+        }
+      }
+      return sec;
+    }
 
     final cjkRegExp = RegExp(r'[\u3040-\u30FF\u4E00-\u9FFF]');
 
@@ -964,9 +1146,6 @@ class LyricsTranslationService {
         final sb = beginAttr.firstMatch(sAttrs);
         final se = endAttr.firstMatch(sAttrs);
 
-        // Inspect text/whitespace strictly between the previous </span> and this <span>.
-        // In Apple Music TTML, syllables inside the same word have NO whitespace between spans:
-        //   <span>Bi</span><span>ar</span><span>kan</span> <span>ha</span><span>ti</span>
         if (prevEnd >= 0) {
           final betweenRaw = htmlChunk.substring(prevEnd, sm.start);
           final betweenText = _decodeXmlEntities(
@@ -977,10 +1156,8 @@ class LyricsTranslationService {
             final endsWs = RegExp(r'\s$').hasMatch(betweenText);
             final mid = betweenText.trim();
             if (mid.isEmpty) {
-              // Pure whitespace between spans => word boundary!
               flushAcc();
             } else if (!startsWs && endsWs) {
-              // Trailing punctuation attached to previous word (e.g. ", ")
               if (accText.isNotEmpty) {
                 accText += mid;
                 flushAcc();
@@ -988,15 +1165,12 @@ class LyricsTranslationService {
                 pendingPrefix += mid;
               }
             } else if (startsWs && !endsWs) {
-              // Leading punctuation attached to next word (e.g. " '" or " (")
               flushAcc();
               pendingPrefix += mid;
             } else if (startsWs && endsWs) {
-              // Standalone symbol surrounded by spaces (e.g. " - ")
               flushAcc();
               pendingPrefix = '$mid ';
             } else {
-              // Inline connector with no spaces (e.g. "-" or "'")
               if (accText.isNotEmpty) {
                 accText += mid;
               } else {
@@ -1039,13 +1213,11 @@ class LyricsTranslationService {
           }
           accEnd = safeEnd;
 
-          // Flush on trailing space, or keep CJK segments per-phrase so karaoke wipe works
           final isCjkToken = cjkRegExp.hasMatch(trimmed);
           if (trailingWs || (isCjkToken && accText.length >= 2)) {
             flushAcc();
           }
         } else {
-          // Span without timestamp: keep text attached to current word if present
           if (leadingWs) flushAcc();
           if (accText.isNotEmpty) {
             accText += trimmed;
@@ -1089,33 +1261,26 @@ class LyricsTranslationService {
       final beginMatch = beginAttr.firstMatch(pAttrs);
       if (beginMatch == null) continue;
 
+      final rawAgent = pAgentAttr.firstMatch(pAttrs)?.group(1)?.trim();
+
+      // Skip non-main voices / outro choirs / voiceovers (type="other", e.g. v2000
+      // in "Sedia Aku Sebelum Hujan") whenever main singer lines exist!
+      if (personAgentOrder.isNotEmpty &&
+          rawAgent != null &&
+          (otherAgentIds.contains(rawAgent) ||
+              RegExp(r'^v[2-9]000$').hasMatch(rawAgent.toLowerCase()))) {
+        continue;
+      }
+
       final pStartMs = _parseTtmlTimestampMs(beginMatch.group(1)!.trim());
       final endMatch = endAttr.firstMatch(pAttrs);
       final pEndMs = endMatch != null
           ? _parseTtmlTimestampMs(endMatch.group(1)!.trim())
           : null;
-      final vocalAgent = normalizeTtmlAgent(
-        pAgentAttr.firstMatch(pAttrs)?.group(1)?.trim(),
-      );
 
-      // Separate Apple Music x-bg background/filler vocals cleanly so they don't throw off lead timing!
-      final bgWords = <LyricWord>[];
-      final bgParts = <String>[];
-      final leadHtml = rawInnerHtml.replaceAllMapped(bgSpanRegExp, (bgm) {
-        final bgInner = bgm.group(1) ?? '';
-        final extracted = extractSpanWords(bgInner);
-        if (extracted.isNotEmpty) {
-          bgWords.addAll(extracted);
-          bgParts.add(extracted.map((w) => w.text).join(' '));
-        } else {
-          final plainBg = _cleanAndSanitizeLyricText(
-            bgInner.replaceAll(RegExp(r'<[^>]+>'), ' '),
-            timestampMs: pStartMs,
-          );
-          if (plainBg.isNotEmpty) bgParts.add(plainBg);
-        }
-        return ' ';
-      });
+      // Completely strip nested <span ttm:role="x-bg">...</span> background vocals
+      // so ONLY the main singer's vocals are shown cleanly without leaked fragments!
+      final leadHtml = _stripNestedXBgSpans(rawInnerHtml);
 
       final parsedWords = extractSpanWords(leadHtml);
       final rawLeadText = parsedWords.isNotEmpty
@@ -1128,15 +1293,14 @@ class LyricsTranslationService {
         rawLeadText,
         timestampMs: pStartMs,
       );
-      final cleanBg = bgParts.isNotEmpty
-          ? _cleanAndSanitizeLyricText(bgParts.join(' '), timestampMs: pStartMs)
-          : '';
-
       if (cleanText.isEmpty) continue;
 
       final leadEndMs = parsedWords.isNotEmpty
           ? parsedWords.last.endMs
           : pEndMs;
+
+      rawAgents.add(rawAgent);
+      sectionIndices.add(divStarts.isNotEmpty ? sectionForOffset(m.start) : null);
 
       lines.add(
         LyricLine(
@@ -1144,14 +1308,22 @@ class LyricsTranslationService {
           endTimeMs: leadEndMs,
           originalText: cleanText,
           words: parsedWords,
-          vocalAgent: vocalAgent,
-          backgroundText: cleanBg.isNotEmpty ? cleanBg : null,
-          backgroundWords: bgWords,
+          vocalAgent: null,
+          backgroundText: null,
+          backgroundWords: const [],
           hasExactWordTiming: parsedWords.length > 1 || pEndMs != null,
         ),
       );
     }
-    return _finalizeWordTimingsAndInterludes(lines);
+
+    final assigned = _assignAlternatingVocalSides(
+      lines,
+      rawAgents: rawAgents,
+      sectionIndices: sectionIndices,
+      isKnownMultiSinger: _isKnownMultiSingerTrack(artistName, songTitle),
+      groupAgentIds: groupAgentIds,
+    );
+    return _finalizeWordTimingsAndInterludes(assigned);
   }
 
   int _parseTtmlTimestampMs(String raw) {
@@ -1819,12 +1991,10 @@ class LyricsTranslationService {
           continue;
         }
 
-        // Split trailing parenthesized ad-lib / filler vocals (e.g. "We're running out of time (Time, time)")
-        // so background vocals don't disturb lead vocal cadence!
+        // Strip trailing parenthesized background/backing vocal echoes so only
+        // the primary singer's lead line is displayed.
         String leadText = cleanedFull;
-        String? bgText;
         List<LyricWord> leadWords = parsedWords;
-        List<LyricWord> bgWords = const [];
 
         final bgMatch = trailingParenBg.firstMatch(cleanedFull);
         if (bgMatch != null) {
@@ -1832,24 +2002,12 @@ class LyricsTranslationService {
           final adlibCandidate = bgMatch.group(2)!.trim();
           if (mainCandidate.length >= 4 && adlibCandidate.length >= 2) {
             leadText = mainCandidate;
-            bgText = adlibCandidate;
             if (parsedWords.isNotEmpty) {
               final parenIdx = parsedWords.indexWhere(
                 (w) => w.text.startsWith('('),
               );
               if (parenIdx > 0) {
                 leadWords = parsedWords.sublist(0, parenIdx);
-                bgWords = parsedWords
-                    .sublist(parenIdx)
-                    .map(
-                      (w) => LyricWord(
-                        text: w.text.replaceAll(RegExp(r'^[()]+|[()]+$'), ''),
-                        startMs: w.startMs,
-                        endMs: w.endMs,
-                      ),
-                    )
-                    .where((w) => w.text.isNotEmpty)
-                    .toList();
               } else {
                 leadWords = const [];
               }
@@ -1868,8 +2026,8 @@ class LyricsTranslationService {
             originalText: leadText,
             words: leadWords,
             vocalAgent: vocalAgent,
-            backgroundText: bgText,
-            backgroundWords: bgWords,
+            backgroundText: null,
+            backgroundWords: const [],
             hasExactWordTiming: leadWords.length > 1 || trailingEndTagMs != null,
           ),
         );

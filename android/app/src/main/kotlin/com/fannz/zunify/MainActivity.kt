@@ -23,6 +23,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.media.audiofx.AudioEffect
 import android.media.audiofx.BassBoost
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.EnvironmentalReverb
@@ -71,6 +72,7 @@ class MainActivity : AudioServiceFragmentActivity() {
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var environmentalReverb: EnvironmentalReverb? = null
     private var dynamicsProcessing: DynamicsProcessing? = null
+    private var useDynamicsForEq: Boolean = false
     private var eqEnabledState: Boolean = false
     private var bandLevelsMb: IntArray = intArrayOf(0, 0, 0, 0, 0)
     private var bassBoostStrengthState: Int = 0
@@ -125,6 +127,37 @@ class MainActivity : AudioServiceFragmentActivity() {
                     } catch (e: Exception) {
                         result.error("EQ_INIT_ERR", e.message, null)
                     }
+                }
+                "applyFullDspState" -> {
+                    val sid = call.argument<Int>("sessionId")
+                    eqEnabledState = call.argument<Boolean>("enabled") ?: eqEnabledState
+                    val bands = call.argument<List<*>>("bands")
+                    if (bands != null) {
+                        for (i in 0 until minOf(5, bands.size)) {
+                            val v = (bands[i] as? Number)?.toInt() ?: 0
+                            bandLevelsMb[i] = v.coerceIn(-1500, 1500)
+                        }
+                    }
+                    bassBoostStrengthState =
+                        (call.argument<Number>("bassBoost")?.toInt() ?: bassBoostStrengthState)
+                            .coerceIn(0, 1000)
+                    virtualizerStrengthState =
+                        (call.argument<Number>("virtualizer")?.toInt() ?: virtualizerStrengthState)
+                            .coerceIn(0, 1000)
+                    loudnessEnabled =
+                        call.argument<Boolean>("loudnessEnabled") ?: loudnessEnabled
+                    loudnessGainMb =
+                        (call.argument<Number>("loudnessGainMb")?.toInt() ?: loudnessGainMb)
+                            .coerceIn(0, 750)
+                    reverbPresetCode =
+                        (call.argument<Number>("reverbPreset")?.toInt() ?: reverbPresetCode)
+                            .coerceIn(0, 6)
+                    stereoBalance =
+                        (call.argument<Number>("stereoBalance")?.toFloat() ?: stereoBalance)
+                            .coerceIn(-1.0f, 1.0f)
+                    ensureEffectsBound(sid)
+                    applyAllDspEffects()
+                    result.success(getDspStatusMap())
                 }
                 "getDspStatus" -> {
                     result.success(getDspStatusMap())
@@ -1169,10 +1202,25 @@ class MainActivity : AudioServiceFragmentActivity() {
         }
     }
 
+    private fun broadcastAudioEffectSession(sessionId: Int, open: Boolean) {
+        if (sessionId <= 0) return
+        try {
+            val intent = Intent(
+                if (open) AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION
+                else AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION
+            ).apply {
+                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
+                putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
+                putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+            }
+            sendBroadcast(intent)
+        } catch (_: Exception) {}
+    }
+
     private fun ensureEffectsBound(sessionId: Int?) {
         if (sessionId != null && sessionId > 0) {
             val needInit = sessionId != currentSessionId ||
-                (dynamicsProcessing == null && equalizer == null)
+                (equalizer == null && dynamicsProcessing == null)
             if (needInit) {
                 initEffects(sessionId, eqEnabledState)
             }
@@ -1181,16 +1229,34 @@ class MainActivity : AudioServiceFragmentActivity() {
 
     private fun initEffects(sessionId: Int, enabled: Boolean) {
         eqEnabledState = enabled
-        if (sessionId > 0 && (sessionId != currentSessionId || (dynamicsProcessing == null && equalizer == null))) {
+        if (sessionId > 0 && (sessionId != currentSessionId || (equalizer == null && dynamicsProcessing == null))) {
             releaseEffects()
             currentSessionId = sessionId
+            useDynamicsForEq = false
+            broadcastAudioEffectSession(sessionId, open = true)
 
-            // 1. Primary DSP Engine on Android 9+ (API 28+): DynamicsProcessing
-            //    Insert effect attached directly to sessionId:
-            //    - Pre-EQ (5 bands): Primary Equalizer + Sub-Bass Boost
-            //    - Post-EQ (5 bands): Acoustic Room / Soundstage Contour
-            //    - InputGain (L/R): True per-channel Stereo Balance
-            //    - Limiter: Anti-clipping + guarantees AudioFlinger runs DSP pipeline
+            // 1. Primary Universal Hardware 5-Band Equalizer & BassBoost (Works across ALL OEM Android HALs)
+            equalizer = try {
+                Equalizer(100, sessionId)
+            } catch (_: Exception) {
+                try {
+                    Equalizer(0, sessionId)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            bassBoost = try {
+                BassBoost(100, sessionId)
+            } catch (_: Exception) {
+                try {
+                    BassBoost(0, sessionId)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+
+            // 2. DynamicsProcessing (Android 9+): True L/R Stereo Balance, Soundstage Post-EQ,
+            //    Limiter, and automatic Pre-EQ fallback if hardware Equalizer is unavailable.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 try {
                     val dpConfig = DynamicsProcessing.Config.Builder(
@@ -1201,7 +1267,11 @@ class MainActivity : AudioServiceFragmentActivity() {
                         true, 5,
                         true
                     ).build()
-                    val dp = DynamicsProcessing(0, sessionId, dpConfig)
+                    val dp = try {
+                        DynamicsProcessing(100, sessionId, dpConfig)
+                    } catch (_: Exception) {
+                        DynamicsProcessing(0, sessionId, dpConfig)
+                    }
                     val limiter = DynamicsProcessing.Limiter(
                         true,
                         true,
@@ -1219,39 +1289,29 @@ class MainActivity : AudioServiceFragmentActivity() {
                 }
             }
 
-            // 2. Legacy Equalizer & BassBoost (used on Android 7-8 or if DynamicsProcessing unavailable)
-            if (dynamicsProcessing == null) {
-                try {
-                    equalizer = Equalizer(0, sessionId)
-                } catch (_: Exception) {
-                    equalizer = null
-                }
-                try {
-                    bassBoost = BassBoost(0, sessionId)
-                } catch (_: Exception) {
-                    bassBoost = null
-                }
-            }
-
             // 3. Virtualizer 3D Spatial Width (isolated so deprecated OEM HAL never kills other effects!)
-            try {
-                virtualizer = Virtualizer(0, sessionId)
+            virtualizer = try {
+                Virtualizer(100, sessionId)
             } catch (_: Exception) {
-                virtualizer = null
+                try {
+                    Virtualizer(0, sessionId)
+                } catch (_: Exception) {
+                    null
+                }
             }
 
             // 4. LoudnessEnhancer (Auto-Gain Normalization)
-            try {
-                loudnessEnhancer = LoudnessEnhancer(sessionId)
+            loudnessEnhancer = try {
+                LoudnessEnhancer(sessionId)
             } catch (_: Exception) {
-                loudnessEnhancer = null
+                null
             }
 
             // 5. EnvironmentalReverb directly on sessionId (insert-mode when supported by OEM HAL)
-            try {
-                environmentalReverb = EnvironmentalReverb(0, sessionId)
+            environmentalReverb = try {
+                EnvironmentalReverb(0, sessionId)
             } catch (_: Exception) {
-                environmentalReverb = null
+                null
             }
         }
 
@@ -1267,16 +1327,97 @@ class MainActivity : AudioServiceFragmentActivity() {
         syncDynamicsProcessingMasterEnabled()
     }
 
+    private fun interpolateBandLevelForFreq(freqHz: Float, levels: IntArray): Int {
+        val anchors = floatArrayOf(60f, 230f, 910f, 3600f, 14000f)
+        if (freqHz <= anchors.first()) return levels.first()
+        if (freqHz >= anchors.last()) return levels.last()
+        val logF = kotlin.math.ln(freqHz.toDouble())
+        for (i in 0 until anchors.size - 1) {
+            if (freqHz <= anchors[i + 1]) {
+                val log0 = kotlin.math.ln(anchors[i].toDouble())
+                val log1 = kotlin.math.ln(anchors[i + 1].toDouble())
+                val t = ((logF - log0) / (log1 - log0)).coerceIn(0.0, 1.0)
+                return (levels[i] + (levels[i + 1] - levels[i]) * t).toInt()
+            }
+        }
+        return levels.last()
+    }
+
     private fun applyEqualizerAndBassEffects() {
         val cutoffs = floatArrayOf(120f, 450f, 1800f, 6800f, 20000f)
+        var hardwareEqWorking = false
 
+        // Step A: Try native Android Equalizer + BassBoost first (universal OEM HAL compatibility)
+        val eq = equalizer
+        if (eq != null) {
+            try {
+                val bb = bassBoost
+                var hardwareBassWorks = false
+                if (bb != null) {
+                    try {
+                        val str = bassBoostStrengthState.coerceIn(0, 1000).toShort()
+                        val wantBb = eqEnabledState && str > 0
+                        if (bb.strengthSupported) {
+                            bb.setStrength(if (wantBb) str else 0)
+                            val bbRc = bb.setEnabled(wantBb)
+                            hardwareBassWorks = !wantBb || (bbRc == AudioEffect.SUCCESS && bb.enabled)
+                        } else {
+                            bb.enabled = false
+                        }
+                    } catch (_: Exception) {
+                        hardwareBassWorks = false
+                    }
+                }
+
+                // If OEM HAL lacks BassBoost strength support, blend clean sub-bass contour into bands 0-1
+                val effectiveLevels = bandLevelsMb.copyOf()
+                if (!hardwareBassWorks && eqEnabledState && bassBoostStrengthState > 0) {
+                    val bassNorm = bassBoostStrengthState.coerceIn(0, 1000) / 1000.0f
+                    effectiveLevels[0] = (effectiveLevels[0] + (bassNorm * 520f).toInt()).coerceIn(-1500, 1500)
+                    effectiveLevels[1] = (effectiveLevels[1] + (bassNorm * 240f).toInt()).coerceIn(-1500, 1500)
+                }
+
+                val rc = eq.setEnabled(eqEnabledState)
+                val isReallyEnabled = !eqEnabledState || (rc == AudioEffect.SUCCESS && eq.enabled)
+                if (isReallyEnabled) {
+                    if (eqEnabledState) {
+                        val numBands = eq.numberOfBands.toInt()
+                        val range = eq.bandLevelRange
+                        val minMb = range[0].toInt()
+                        val maxMb = range[1].toInt()
+                        for (b in 0 until numBands) {
+                            val targetMb = if (numBands == 5) {
+                                effectiveLevels[b]
+                            } else {
+                                val centerHz = (eq.getCenterFreq(b.toShort()) / 1000f).coerceAtLeast(30f)
+                                interpolateBandLevelForFreq(centerHz, effectiveLevels)
+                            }
+                            eq.setBandLevel(b.toShort(), targetMb.coerceIn(minMb, maxMb).toShort())
+                        }
+                    }
+                    hardwareEqWorking = true
+                }
+            } catch (_: Exception) {
+                hardwareEqWorking = false
+            }
+        }
+
+        useDynamicsForEq = !hardwareEqWorking &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            dynamicsProcessing != null
+
+        // Step B: Keep DynamicsProcessing Pre-EQ synced (either active fallback OR cleanly bypassed!)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null) {
             try {
                 val dp = dynamicsProcessing!!
-                val preEq = DynamicsProcessing.Eq(true, eqEnabledState, 5)
+                val preActive = useDynamicsForEq && eqEnabledState
+                if (preActive && !dp.enabled) {
+                    dp.enabled = true
+                }
+                val preEq = DynamicsProcessing.Eq(true, preActive, 5)
                 val bassNorm = (bassBoostStrengthState.coerceIn(0, 1000) / 1000.0f)
-                val bassSubDb = bassNorm * 8.0f
-                val bassLowDb = bassNorm * 3.8f
+                val bassSubDb = bassNorm * 7.5f
+                val bassLowDb = bassNorm * 3.5f
                 for (i in 0 until 5) {
                     val baseDb = bandLevelsMb[i] / 100.0f
                     val gainDb = when (i) {
@@ -1284,49 +1425,23 @@ class MainActivity : AudioServiceFragmentActivity() {
                         1 -> (baseDb + bassLowDb).coerceIn(-15.0f, 15.0f)
                         else -> baseDb.coerceIn(-15.0f, 15.0f)
                     }
-                    preEq.setBand(
-                        i,
-                        DynamicsProcessing.EqBand(
-                            eqEnabledState,
-                            cutoffs[i],
-                            if (eqEnabledState) gainDb else 0.0f
-                        )
+                    val bandObj = DynamicsProcessing.EqBand(
+                        preActive,
+                        cutoffs[i],
+                        if (preActive) gainDb else 0.0f
                     )
+                    preEq.setBand(i, bandObj)
                 }
                 dp.setPreEqAllChannelsTo(preEq)
-                syncDynamicsProcessingMasterEnabled()
-                return
+                if (preActive) {
+                    for (i in 0 until 5) {
+                        dp.setPreEqBandAllChannelsTo(i, preEq.getBand(i))
+                    }
+                }
             } catch (_: Exception) {}
         }
 
-        // Legacy fallback (Android 7-8 or rare HAL without DynamicsProcessing)
-        try {
-            val eq = equalizer
-            if (eq != null) {
-                eq.enabled = eqEnabledState
-                if (eqEnabledState) {
-                    val numBands = eq.numberOfBands.toInt()
-                    val range = eq.bandLevelRange
-                    val minMb = range[0].toInt()
-                    val maxMb = range[1].toInt()
-                    for (i in 0 until minOf(numBands, 5)) {
-                        val lvl = bandLevelsMb[i].coerceIn(minMb, maxMb).toShort()
-                        eq.setBandLevel(i.toShort(), lvl)
-                    }
-                }
-            }
-        } catch (_: Exception) {}
-
-        try {
-            val bb = bassBoost
-            if (bb != null) {
-                val str = bassBoostStrengthState.coerceIn(0, 1000).toShort()
-                bb.enabled = eqEnabledState && str > 0
-                if (bb.strengthSupported) {
-                    bb.setStrength(if (eqEnabledState) str else 0)
-                }
-            }
-        } catch (_: Exception) {}
+        syncDynamicsProcessingMasterEnabled()
     }
 
     private fun applyVirtualizerEffect() {
@@ -1462,6 +1577,9 @@ class MainActivity : AudioServiceFragmentActivity() {
                     else -> floatArrayOf(0f, 0f, 0f, 0f, 0f)
                 }
                 val active = code > 0
+                if (active && !dp.enabled) {
+                    dp.enabled = true
+                }
                 val postEq = DynamicsProcessing.Eq(true, active, 5)
                 for (i in 0 until 5) {
                     postEq.setBand(
@@ -1483,6 +1601,9 @@ class MainActivity : AudioServiceFragmentActivity() {
                 dp.setInputGainbyChannel(0, 0.0f)
                 dp.setInputGainbyChannel(1, 0.0f)
             } else {
+                if (!dp.enabled) {
+                    dp.enabled = true
+                }
                 val leftDb = if (b > 0f) {
                     if (b >= 0.96f) -60.0f
                     else (20.0 * kotlin.math.log10((1.0 - b).coerceAtLeast(0.01))).toFloat()
@@ -1501,7 +1622,7 @@ class MainActivity : AudioServiceFragmentActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
         val dp = dynamicsProcessing ?: return
         try {
-            val needDp = eqEnabledState ||
+            val needDp = (useDynamicsForEq && eqEnabledState) ||
                 reverbPresetCode > 0 ||
                 kotlin.math.abs(stereoBalance) >= 0.015f
             dp.enabled = needDp
@@ -1509,14 +1630,27 @@ class MainActivity : AudioServiceFragmentActivity() {
     }
 
     private fun getDspStatusMap(): Map<String, Any> {
-        val usingDp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null
+        val usingDp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            dynamicsProcessing != null &&
+            useDynamicsForEq
+        val hasDp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null
+        val hwEqReady = equalizer != null
+        val eqActiveNow = try {
+            if (!eqEnabledState) false
+            else if (hwEqReady && !useDynamicsForEq) equalizer?.enabled == true
+            else if (usingDp) dynamicsProcessing?.enabled == true
+            else false
+        } catch (_: Exception) {
+            false
+        }
         return mapOf(
             "sessionBound" to (currentSessionId > 0),
             "sessionId" to currentSessionId,
             "usingDynamicsProcessing" to usingDp,
-            "eqReady" to (usingDp || equalizer != null),
-            "balanceReady" to usingDp,
-            "reverbReady" to (usingDp || environmentalReverb != null),
+            "eqReady" to (hwEqReady || hasDp),
+            "eqActive" to eqActiveNow,
+            "balanceReady" to hasDp,
+            "reverbReady" to (hasDp || environmentalReverb != null),
             "reverbHardwareInsert" to (environmentalReverb != null)
         )
     }
@@ -1620,6 +1754,9 @@ class MainActivity : AudioServiceFragmentActivity() {
     }
 
     private fun releaseEffects() {
+        if (currentSessionId > 0) {
+            broadcastAudioEffectSession(currentSessionId, open = false)
+        }
         try {
             equalizer?.release()
         } catch (_: Exception) {}
@@ -1646,6 +1783,7 @@ class MainActivity : AudioServiceFragmentActivity() {
         loudnessEnhancer = null
         environmentalReverb = null
         dynamicsProcessing = null
+        useDynamicsForEq = false
     }
 
     private fun registerAudioDeviceWatcher() {

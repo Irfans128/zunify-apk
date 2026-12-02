@@ -459,10 +459,8 @@ class PlayerProvider extends ChangeNotifier {
       _virtualizerStrength =
           (prefs.getInt('eq_virtualizer_v3') ?? 0).clamp(0, 1000);
     } else {
-      final preset = EqualizerService.presets.firstWhere(
-        (p) => p.name == _selectedEqPresetName,
-        orElse: () => EqualizerService.presets.first,
-      );
+      final preset = EqualizerService.findPresetByName(_selectedEqPresetName) ??
+          EqualizerService.presets.first;
       _selectedEqPresetName = preset.name;
       _bandLevels = List.from(preset.bandLevelsMilliBels);
       _bassBoostStrength = prefs.getInt('eq_bass_boost_v3') ??
@@ -553,41 +551,27 @@ class PlayerProvider extends ChangeNotifier {
   int? get _activeSessionId => _audioPlayer.androidAudioSessionId;
 
   Future<void> _syncAllDspToSession(int? sessionId) async {
-    if (sessionId == null || sessionId <= 0) return;
-    _dspStatus = await _equalizerService.bindAudioSession(
-      sessionId,
+    final status = await _equalizerService.applyFullDspState(
+      sessionId: (sessionId != null && sessionId > 0) ? sessionId : null,
       enabled: _eqEnabled,
+      bandLevelsMilliBels: _bandLevels,
+      bassBoostStrength: _bassBoostStrength,
+      virtualizerStrength: _virtualizerStrength,
+      loudnessEnabled: _loudnessNormEnabled,
+      loudnessGainMb: _loudnessGainMb,
+      reverbPreset: _reverbPreset,
+      stereoBalance: _stereoBalance,
     );
-    for (int i = 0; i < _bandLevels.length; i++) {
-      await _equalizerService.setBandLevel(
-        i,
-        _bandLevels[i],
-        sessionId: sessionId,
-      );
+    if (status.isNotEmpty) {
+      _dspStatus = status;
     }
-    await _equalizerService.setBassBoost(
-      _bassBoostStrength,
-      sessionId: sessionId,
-    );
-    await _equalizerService.setVirtualizer(
-      _virtualizerStrength,
-      sessionId: sessionId,
-    );
-    await _equalizerService.setEnabled(_eqEnabled, sessionId: sessionId);
-    await _equalizerService.setLoudnessEnhancer(
-      enabled: _loudnessNormEnabled,
-      gainMb: _loudnessGainMb,
-      sessionId: sessionId,
-    );
-    await _equalizerService.setReverbPreset(
-      _reverbPreset,
-      sessionId: sessionId,
-    );
-    await _equalizerService.setStereoBalance(
-      _stereoBalance,
-      sessionId: sessionId,
-    );
     notifyListeners();
+  }
+
+  /// Ensures native Android DSP is freshly bound to the live active player's audioSessionId.
+  Future<void> refreshDspBinding() async {
+    final sid = _activeSessionId;
+    await _syncAllDspToSession(sid);
   }
 
   Future<void> _applyProAudioPrefsOnStartup() async {
@@ -643,6 +627,14 @@ class PlayerProvider extends ChangeNotifier {
 
     deck.playerStateStream.listen((state) {
       if (!identical(deck, _audioPlayer)) return;
+      if (state.playing) {
+        final sid = deck.androidAudioSessionId;
+        if (sid != null &&
+            sid > 0 &&
+            _dspStatus['sessionId'] != sid) {
+          unawaited(_syncAllDspToSession(sid));
+        }
+      }
       if (state.playing && _isLyricsUiVisible) {
         _startLyricsTicker();
       } else {
@@ -745,7 +737,10 @@ class PlayerProvider extends ChangeNotifier {
     return null;
   }
 
-  void _cancelDualDeckOverlap({bool clearPreCue = true}) {
+  void _cancelDualDeckOverlap({
+    bool clearPreCue = true,
+    bool restoreVolume = true,
+  }) {
     _dualDeckOverlapTimer?.cancel();
     _dualDeckOverlapTimer = null;
     if (_isDualDeckOverlapping) {
@@ -753,7 +748,7 @@ class PlayerProvider extends ChangeNotifier {
       try {
         unawaited(_standbyPlayer.stop());
       } catch (_) {}
-      if (!_isSleepFadingOut) {
+      if (restoreVolume && !_isSleepFadingOut) {
         _audioPlayer.setVolume(1.0);
       }
     }
@@ -986,8 +981,7 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   void _handleCrossfadeTick(Duration pos) {
-    if (_crossfadeSeconds <= 0 ||
-        !_audioPlayer.playing ||
+    if (!_audioPlayer.playing ||
         _isLoadingTrack ||
         _isCrossfadingHandoff ||
         _isDualDeckOverlapping ||
@@ -998,13 +992,18 @@ class PlayerProvider extends ChangeNotifier {
       return;
     }
     final total = _audioPlayer.duration ?? _currentSong?.duration ?? Duration.zero;
-    if (total.inSeconds < 30) return;
+    if (total.inSeconds < 12) return;
 
     final remainingMs = total.inMilliseconds - pos.inMilliseconds;
-    final fadeWindowMs = _crossfadeSeconds * 1000;
+    // Even if user sets crossfade to 0s, keep a gentle 650ms natural tail ramp so tracks never clip abruptly.
+    final int rawFadeMs = _crossfadeSeconds > 0 ? _crossfadeSeconds * 1000 : 650;
+    final int fadeWindowMs =
+        rawFadeMs.clamp(600, (total.inMilliseconds ~/ 3).clamp(600, 12000));
 
-    // 1. Pre-cue next track onto Standby Deck ~14s before the crossfade window opens
-    if (remainingMs <= fadeWindowMs + 14000 && remainingMs > fadeWindowMs) {
+    // 1. Pre-cue next track onto Standby Deck ~18s before the crossfade window opens
+    final int preCueLeadMs = _crossfadeSeconds > 0 ? 18000 : 12000;
+    if (remainingMs <= fadeWindowMs + preCueLeadMs &&
+        remainingMs > fadeWindowMs) {
       final nextTarget = _peekNextQueueTarget();
       if (nextTarget != null &&
           !_isPreCueingNext &&
@@ -1032,7 +1031,7 @@ class PlayerProvider extends ChangeNotifier {
           nextTarget != null &&
           _preCuedSong!.videoId == nextTarget.song.videoId) {
         _startTrueDualDeckOverlap(
-          durationMs: remainingMs,
+          durationMs: remainingMs.clamp(650, 12000),
           nextIndex: nextTarget.index,
           nextSong: nextTarget.song,
           nextBadge: _preCuedFormatBadge ?? '160 kbps',
@@ -1043,10 +1042,10 @@ class PlayerProvider extends ChangeNotifier {
       // 3. Fallback single-deck Equal-Power Cosine S-Curve fade-out if next song wasn't pre-cued yet
       _inCrossfadeOut = true;
       final t = (remainingMs / fadeWindowMs).clamp(0.0, 1.0);
-      final smoothVol = (0.08 + 0.92 * sin(t * pi * 0.5)).clamp(0.08, 1.0);
+      final smoothVol = (0.02 + 0.98 * sin(t * pi * 0.5)).clamp(0.02, 1.0);
       _audioPlayer.setVolume(smoothVol);
 
-      if (remainingMs <= 650 && !_crossfadeTriggeredForCurrent) {
+      if (remainingMs <= 550 && !_crossfadeTriggeredForCurrent) {
         _crossfadeTriggeredForCurrent = true;
         _isCrossfadingHandoff = true;
         playNext(fromCompletion: true);
@@ -1054,18 +1053,48 @@ class PlayerProvider extends ChangeNotifier {
     }
   }
 
-  void _startSmoothFadeIn() {
+  /// Smooth cosine ramp-out on the currently playing deck before switching tracks manually
+  /// so audio never cuts abruptly mid-beat. Runs concurrently with URL resolution.
+  Future<void> _smoothFadeOutBeforeSwitch({
+    required int token,
+    int durationMs = 260,
+  }) async {
+    if (_isSleepFadingOut || _inCrossfadeOut || !_audioPlayer.playing) return;
+    _fadeInTimer?.cancel();
+    const steps = 10;
+    final stepMs = (durationMs ~/ steps).clamp(16, 40);
+    final player = _audioPlayer;
+    for (int i = 1; i <= steps; i++) {
+      if (token != _playToken || !player.playing) return;
+      final t = i / steps;
+      final vol = cos(t * pi * 0.5).clamp(0.0, 1.0);
+      try {
+        player.setVolume(vol);
+      } catch (_) {}
+      await Future.delayed(Duration(milliseconds: stepMs));
+    }
+    if (token == _playToken) {
+      try {
+        player.setVolume(0.0);
+      } catch (_) {}
+    }
+  }
+
+  void _startSmoothFadeIn({int? durationMs}) {
     _fadeInTimer?.cancel();
     _inCrossfadeOut = false;
-    if (_crossfadeSeconds <= 0) {
+    final int totalFadeInMs = durationMs ??
+        (_crossfadeSeconds > 0
+            ? (_crossfadeSeconds * 340).clamp(900, 2600)
+            : 400);
+    if (totalFadeInMs <= 80) {
       _audioPlayer.setVolume(1.0);
       return;
     }
     int step = 0;
-    const totalSteps = 20;
-    _audioPlayer.setVolume(0.12);
-    final totalFadeInMs = (_crossfadeSeconds * 340).clamp(900, 2800);
-    final stepMs = (totalFadeInMs ~/ totalSteps).clamp(45, 145);
+    const totalSteps = 18;
+    _audioPlayer.setVolume(0.03);
+    final stepMs = (totalFadeInMs ~/ totalSteps).clamp(20, 140);
     _fadeInTimer = Timer.periodic(Duration(milliseconds: stepMs), (timer) {
       step++;
       if (step >= totalSteps) {
@@ -1073,7 +1102,7 @@ class PlayerProvider extends ChangeNotifier {
         timer.cancel();
       } else {
         final t = step / totalSteps;
-        final vol = (0.12 + 0.88 * sin(t * pi * 0.5)).clamp(0.12, 1.0);
+        final vol = (0.03 + 0.97 * sin(t * pi * 0.5)).clamp(0.03, 1.0);
         _audioPlayer.setVolume(vol);
       }
     });
@@ -1649,10 +1678,17 @@ class PlayerProvider extends ChangeNotifier {
     Duration? initialPosition,
   }) async {
     _flushListenLog();
-    _cancelDualDeckOverlap(clearPreCue: true);
+    final bool wasPlayingBeforeSwitch =
+        _audioPlayer.playing && !_isDualDeckOverlapping;
+    _cancelDualDeckOverlap(clearPreCue: true, restoreVolume: false);
     _needsInitialLoadForResume = false;
     _savedResumePos = Duration.zero;
     final token = ++_playToken;
+
+    // Start silky cosine fade-out on the outgoing song IN PARALLEL with resolving the next track!
+    final Future<void> outgoingFadeFuture = wasPlayingBeforeSwitch
+        ? _smoothFadeOutBeforeSwitch(token: token, durationMs: 260)
+        : Future<void>.value();
 
     _isLoadingTrack = true;
     _currentSong = song;
@@ -1707,14 +1743,19 @@ class PlayerProvider extends ChangeNotifier {
             offlineCopy.localFilePath!.toLowerCase().endsWith('.flac');
         _activeAudioFormatBadge =
             isOfflineFlac ? 'Offline • FLAC Lossless' : 'Offline • Tinggi';
+        await outgoingFadeFuture;
+        if (token != _playToken) return;
         await _audioPlayer.setFilePath(offlineCopy.localFilePath!);
       } else if (cachedHit != null) {
         _activeAudioFormatBadge = _audioQualityTier == 'auto'
             ? 'Auto • ${cachedHit.formatBadge}'
             : cachedHit.formatBadge;
+        await outgoingFadeFuture;
+        if (token != _playToken) return;
         await _audioPlayer.setFilePath(cachedHit.filePath);
       } else {
         if (_offlineModeEnabled) {
+          await outgoingFadeFuture;
           _isLoadingTrack = false;
           notifyListeners();
           return;
@@ -1728,6 +1769,7 @@ class PlayerProvider extends ChangeNotifier {
         );
         if (token != _playToken) return; // user already skipped elsewhere
         if (resolvedStream == null) {
+          await outgoingFadeFuture;
           _isLoadingTrack = false;
           notifyListeners();
           return;
@@ -1742,6 +1784,9 @@ class PlayerProvider extends ChangeNotifier {
         _activeAudioFormatBadge = _audioQualityTier == 'auto'
             ? 'Auto • $baseLabel'
             : baseLabel;
+
+        await outgoingFadeFuture;
+        if (token != _playToken) return;
 
         try {
           await _audioPlayer.setAudioSource(
@@ -1819,11 +1864,13 @@ class PlayerProvider extends ChangeNotifier {
       final wasCrossfaded = _crossfadeTriggeredForCurrent || _isCrossfadingHandoff;
       _crossfadeTriggeredForCurrent = false;
       _isCrossfadingHandoff = false;
-      if (wasCrossfaded && _crossfadeSeconds > 0 && !_isSleepFadingOut) {
-        _startSmoothFadeIn();
-      } else if (!_isSleepFadingOut) {
-        _fadeInTimer?.cancel();
-        _audioPlayer.setVolume(1.0);
+      if (!_isSleepFadingOut) {
+        if (wasCrossfaded && _crossfadeSeconds > 0) {
+          _startSmoothFadeIn();
+        } else {
+          // Gentle fade-in on every track change so new songs enter smoothly instead of jumping abruptly
+          _startSmoothFadeIn(durationMs: wasPlayingBeforeSwitch ? 440 : 320);
+        }
       }
       if (hasCustomSpeedOrPitch) {
         unawaited(_audioPlayer.setSpeed(_playbackSpeed));
@@ -2003,7 +2050,25 @@ class PlayerProvider extends ChangeNotifier {
     }
 
     if (_currentIndex + 1 < _queue.length) {
-      await _playAt(_currentIndex + 1);
+      // If the next track is already pre-cued on the standby deck & we're playing,
+      // glide straight into it with a silky 850ms Dual-Deck Equal-Power Crossfade!
+      final nextIdx = _currentIndex + 1;
+      final nextSong = _queue[nextIdx];
+      if (!fromCompletion &&
+          _audioPlayer.playing &&
+          !_isDualDeckOverlapping &&
+          !_isSleepFadingOut &&
+          _preCuedReady &&
+          _preCuedSong?.videoId == nextSong.videoId) {
+        _startTrueDualDeckOverlap(
+          durationMs: 850,
+          nextIndex: nextIdx,
+          nextSong: nextSong,
+          nextBadge: _preCuedFormatBadge ?? '160 kbps',
+        );
+        return;
+      }
+      await _playAt(nextIdx);
       return;
     }
 
@@ -3259,15 +3324,6 @@ class PlayerProvider extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // Hardware Equalizer (Session-Bound + Persistent Custom Sliders)
   // ---------------------------------------------------------------------------
-  Future<void> _applyCurrentEqLevels() async {
-    final sid = _activeSessionId;
-    for (int i = 0; i < _bandLevels.length; i++) {
-      await _equalizerService.setBandLevel(i, _bandLevels[i], sessionId: sid);
-    }
-    await _equalizerService.setBassBoost(_bassBoostStrength, sessionId: sid);
-    await _equalizerService.setVirtualizer(_virtualizerStrength, sessionId: sid);
-  }
-
   Future<void> _persistCustomEqValues() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -3283,65 +3339,103 @@ class PlayerProvider extends ChangeNotifier {
 
   Future<void> setEqualizerEnabled(bool enabled) async {
     _eqEnabled = enabled;
-    final sid = _activeSessionId;
-    if (sid != null && sid > 0) {
-      await _syncAllDspToSession(sid);
-    } else {
-      await _equalizerService.setEnabled(enabled);
-      if (enabled) await _applyCurrentEqLevels();
-    }
     notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('eq_enabled_v2', enabled);
+    await _syncAllDspToSession(_activeSessionId);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('eq_enabled_v2', enabled);
+    } catch (_) {}
   }
 
-  Future<void> selectEqPreset(EqPreset preset) async {
+  Future<void> selectEqPreset(
+    EqPreset preset, {
+    bool autoEnable = false,
+  }) async {
+    final bool newlyEnabled = autoEnable && !_eqEnabled;
+    if (newlyEnabled) {
+      _eqEnabled = true;
+    }
     _selectedEqPresetName = preset.name;
     _bandLevels = List.from(preset.bandLevelsMilliBels);
     _bassBoostStrength = preset.bassBoostStrength;
     _virtualizerStrength = preset.virtualizerStrength;
-    if (_eqEnabled) {
-      await _equalizerService.applyPreset(preset, sessionId: _activeSessionId);
-    }
     notifyListeners();
+    // Atomic single-call native sync (zero 20ms timer race overwriting preset back to 0!)
+    await _syncAllDspToSession(_activeSessionId);
+    if (newlyEnabled) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('eq_enabled_v2', true);
+      } catch (_) {}
+    }
     await _persistCustomEqValues();
   }
 
   Future<void> updateCustomBandLevel(int bandIndex, int levelMilliBels) async {
+    final bool autoEnabledNow = !_eqEnabled;
+    if (autoEnabledNow) {
+      _eqEnabled = true;
+    }
     _selectedEqPresetName = 'Custom';
-    _bandLevels[bandIndex] = levelMilliBels;
-    if (_eqEnabled) {
+    _bandLevels[bandIndex] = levelMilliBels.clamp(-1500, 1500);
+    notifyListeners();
+    if (autoEnabledNow) {
+      await _syncAllDspToSession(_activeSessionId);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('eq_enabled_v2', true);
+      } catch (_) {}
+    } else {
       await _equalizerService.setBandLevel(
         bandIndex,
-        levelMilliBels,
+        _bandLevels[bandIndex],
         sessionId: _activeSessionId,
       );
     }
-    notifyListeners();
     unawaited(_persistCustomEqValues());
   }
 
   Future<void> updateBassBoost(int strength) async {
-    _bassBoostStrength = strength;
-    if (_eqEnabled) {
+    final bool autoEnabledNow = !_eqEnabled;
+    if (autoEnabledNow) {
+      _eqEnabled = true;
+    }
+    _bassBoostStrength = strength.clamp(0, 1000);
+    notifyListeners();
+    if (autoEnabledNow) {
+      await _syncAllDspToSession(_activeSessionId);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('eq_enabled_v2', true);
+      } catch (_) {}
+    } else {
       await _equalizerService.setBassBoost(
-        strength,
+        _bassBoostStrength,
         sessionId: _activeSessionId,
       );
     }
-    notifyListeners();
     unawaited(_persistCustomEqValues());
   }
 
   Future<void> updateVirtualizer(int strength) async {
-    _virtualizerStrength = strength;
-    if (_eqEnabled) {
+    final bool autoEnabledNow = !_eqEnabled;
+    if (autoEnabledNow) {
+      _eqEnabled = true;
+    }
+    _virtualizerStrength = strength.clamp(0, 1000);
+    notifyListeners();
+    if (autoEnabledNow) {
+      await _syncAllDspToSession(_activeSessionId);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool('eq_enabled_v2', true);
+      } catch (_) {}
+    } else {
       await _equalizerService.setVirtualizer(
-        strength,
+        _virtualizerStrength,
         sessionId: _activeSessionId,
       );
     }
-    notifyListeners();
     unawaited(_persistCustomEqValues());
   }
 

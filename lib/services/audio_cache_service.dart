@@ -73,7 +73,7 @@ class _CacheEntry {
         videoId: (m['videoId'] ?? '').toString(),
         fileName: (m['fileName'] ?? '').toString(),
         sizeBytes: (m['sizeBytes'] as num?)?.toInt() ?? 0,
-        formatBadge: (m['formatBadge'] ?? 'Smart Cache').toString(),
+        formatBadge: (m['formatBadge'] ?? '160 kbps').toString(),
         qualityTier: (m['qualityTier'] ?? '').toString(),
         lastAccessMs: (m['lastAccessMs'] as num?)?.toInt() ?? 0,
       );
@@ -179,10 +179,19 @@ class AudioCacheService {
     }
     entry.lastAccessMs = DateTime.now().millisecondsSinceEpoch;
     unawaited(_saveIndex());
-    final cleanBadge = entry.formatBadge.contains('Cache')
-        ? entry.formatBadge
-        : '${entry.formatBadge} • Cache';
-    return CachedAudioHit(filePath: file.path, formatBadge: cleanBadge);
+    // Strip any legacy "Cache" / "Smart Cache" tag so the player header stays clean
+    final cleanBadge = entry.formatBadge
+        .replaceAll(RegExp(r'\s*[•·\-|]\s*Smart\s*Cache\b', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s*[•·\-|]\s*Cache\b', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\bSmart\s*Cache\b', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\bCache\b', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\s*[•·]\s*$'), '')
+        .replaceAll(RegExp(r'^\s*[•·]\s*'), '')
+        .trim();
+    return CachedAudioHit(
+      filePath: file.path,
+      formatBadge: cleanBadge.isNotEmpty ? cleanBadge : '160 kbps',
+    );
   }
 
   /// Streams the track to disk cleanly in the background so the next play is instant (0ms).

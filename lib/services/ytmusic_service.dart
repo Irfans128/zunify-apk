@@ -51,6 +51,8 @@ class YTMusicService {
   static const String _ytVisionOsPlayerBaseUrl =
       'https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false';
   static const String _swJsDataUrl = 'https://www.youtube.com/sw.js_data';
+  static const String _webRemixVersion = '1.20250501.03.00';
+  static final RegExp _durationTokenRegex = RegExp(r'^\d{1,2}:\d{2}(?::\d{2})?$');
 
   static const String _alphaNumChars =
       'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
@@ -116,7 +118,10 @@ class YTMusicService {
     return _cachedVisitorData;
   }
 
-  /// Searches genuine YouTube Music Songs via `WEB_REMIX` (`ytmusicapi` protocol)
+  /// Searches genuine YouTube Music Songs via `WEB_REMIX` (`ytmusicapi` protocol),
+  /// with automatic hybrid fallback to YouTube Music Top Result / Videos + Deezer
+  /// studio metadata whenever a track is restricted/missing from YT Music's strict
+  /// `Songs`-only ATV catalog (e.g. "One Dance" by Drake).
   Future<List<ZunifySong>> searchSongs(String query, {int limit = 20}) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return [];
@@ -134,7 +139,7 @@ class YTMusicService {
         'context': {
           'client': {
             'clientName': 'WEB_REMIX',
-            'clientVersion': '1.20250101.01.00',
+            'clientVersion': _webRemixVersion,
             'hl': 'id',
             'gl': 'ID',
           },
@@ -154,15 +159,38 @@ class YTMusicService {
           )
           .timeout(const Duration(seconds: 10));
 
-      if (res.statusCode != 200) return [];
+      List<ZunifySong> songs = [];
+      if (res.statusCode == 200) {
+        final data =
+            jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+        _captureVisitorDataFromResponse(data);
+        songs = _parseWebRemixSearchItems(
+          data,
+          limit: limit,
+          rawQuery: trimmed,
+        );
+      }
 
-      final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-      _captureVisitorDataFromResponse(data);
-      final songs = _parseWebRemixSearchItems(
-        data,
-        limit: limit,
-        rawQuery: trimmed,
-      );
+      // If strict Songs-only didn't return an authentic non-cover match for the
+      // user's query (e.g. "One Dance Drake", restricted UMG/indie/viral tracks),
+      // supplement from YT Music General (Top Result card + Video shelf) enriched
+      // with Deezer studio metadata (title, artist, album, official square art).
+      final needsHybridFallback =
+          !_isInternalVideoIdQuery(trimmed) &&
+          (songs.length < 4 || !_hasCleanExactQueryMatch(songs, trimmed));
+
+      if (needsHybridFallback) {
+        final hybridExtra = await _searchHybridVideoSongs(
+          trimmed,
+          existingIds: songs.map((s) => s.videoId).toSet(),
+        );
+        if (hybridExtra.isNotEmpty) {
+          songs = [...hybridExtra, ...songs];
+        }
+      }
+
+      songs = _rankSearchResults(songs, trimmed).take(limit).toList();
+
       if (songs.isNotEmpty) {
         if (_searchCache.length > 60) {
           _searchCache.remove(_searchCache.keys.first);
@@ -172,6 +200,417 @@ class YTMusicService {
       return songs;
     } catch (_) {
       return [];
+    }
+  }
+
+  bool _isInternalVideoIdQuery(String q) =>
+      RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(q.trim());
+
+  static final RegExp _coverNoiseRegex = RegExp(
+    r'\b(karaoke|lullaby|originally performed|in the style of|rework|slowed|sped\s*up|nightcore|8d\s*audio|tribute|instrumental version|piano cover|acoustic cover|remix|jedag\s*jedug|koplo)\b',
+    caseSensitive: false,
+  );
+
+  bool _isCoverOrDerivative(ZunifySong song, String rawQuery) {
+    final qLower = rawQuery.toLowerCase();
+    final combined = '${song.title} ${song.artist} ${song.album}'.toLowerCase();
+    for (final m in _coverNoiseRegex.allMatches(combined)) {
+      final matched = m.group(0)!.toLowerCase();
+      if (!qLower.contains(matched)) return true;
+    }
+    return false;
+  }
+
+  bool _hasCleanExactQueryMatch(List<ZunifySong> songs, String rawQuery) {
+    final qTokens = _tokenizeNormalized(rawQuery)
+        .where((w) => w.length >= 2 && !_genericSearchWords.contains(w))
+        .toList();
+    if (qTokens.length < 2) return true; // Generic 1-word queries don't need extra call
+
+    for (final song in songs.take(8)) {
+      if (_isCoverOrDerivative(song, rawQuery)) continue;
+      final haystack = _tokenizeNormalized('${song.title} ${song.artist}').toSet();
+      final matched = qTokens.where(haystack.contains).length;
+      if (matched == qTokens.length) return true;
+    }
+    return false;
+  }
+
+  List<ZunifySong> _rankSearchResults(List<ZunifySong> songs, String rawQuery) {
+    if (songs.length <= 1) return songs;
+    final qTokens = _tokenizeNormalized(rawQuery)
+        .where((w) => w.length >= 2 && !_genericSearchWords.contains(w))
+        .toList();
+    if (qTokens.isEmpty) return songs;
+
+    final indexed = songs.asMap().entries.toList();
+    indexed.sort((a, b) {
+      int score(ZunifySong s, int origIdx) {
+        final isNoise = _isCoverOrDerivative(s, rawQuery);
+        final titleToks = _tokenizeNormalized(s.title).toSet();
+        final artToks = _tokenizeNormalized(s.artist).toSet();
+        final allToks = {...titleToks, ...artToks};
+        final hitCount = qTokens.where(allToks.contains).length;
+        final fullMatch = hitCount == qTokens.length;
+        int sc = hitCount * 20;
+        if (fullMatch) sc += 60;
+        if (isNoise) sc -= 80;
+        // Mildly preserve original relevance order on ties
+        sc -= origIdx;
+        return sc;
+      }
+
+      return score(b.value, b.key).compareTo(score(a.value, a.key));
+    });
+    return indexed.map((e) => e.value).toList();
+  }
+
+  /// Queries YT Music unfiltered search (`NO_PARAMS` -> Top Result `musicCardShelfRenderer`
+  /// + `Lagu`/`Video` shelves) in parallel with Deezer public catalog metadata so
+  /// restricted official hits like "One Dance" by Drake appear with clean title,
+  /// real artist, official album artwork, and playable audio stream.
+  Future<List<ZunifySong>> _searchHybridVideoSongs(
+    String rawQuery, {
+    required Set<String> existingIds,
+  }) async {
+    try {
+      final results = await Future.wait([
+        _http
+            .post(
+              Uri.parse(_ytmSearchUrl),
+              headers: const {
+                'Content-Type': 'application/json',
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+                'Origin': 'https://music.youtube.com',
+                'Referer': 'https://music.youtube.com/',
+              },
+              body: jsonEncode({
+                'query': rawQuery,
+                'context': {
+                  'client': {
+                    'clientName': 'WEB_REMIX',
+                    'clientVersion': _webRemixVersion,
+                    'hl': 'id',
+                    'gl': 'ID',
+                  },
+                },
+              }),
+            )
+            .timeout(const Duration(seconds: 5))
+            .catchError((_) => http.Response('', 500)),
+        _fetchDeezerTopTrack(rawQuery),
+      ]);
+
+      final res = results[0] as http.Response;
+      final dzTrack = results[1] as Map<String, dynamic>?;
+      if (res.statusCode != 200 || res.bodyBytes.isEmpty) return const [];
+
+      final data =
+          jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+      _captureVisitorDataFromResponse(data);
+
+      final tabs = data['contents']?['tabbedSearchResultsRenderer']?['tabs']
+          as List<dynamic>?;
+      final sections = tabs != null && tabs.isNotEmpty
+          ? tabs[0]['tabRenderer']?['content']?['sectionListRenderer']
+              ?['contents'] as List<dynamic>?
+          : null;
+      if (sections == null) return const [];
+
+      final candidates = <ZunifySong>[];
+      final seen = <String>{...existingIds};
+      final qTokens = _tokenizeNormalized(rawQuery)
+          .where((w) => w.length >= 2 && !_genericSearchWords.contains(w))
+          .toList();
+
+      void considerCandidate({
+        required String videoId,
+        required String rawTitle,
+        required String rawChannel,
+        required int durationSec,
+        required String thumbUrl,
+      }) {
+        if (videoId.isEmpty || !seen.add(videoId)) return;
+        if (durationSec < 60 || durationSec > 540) return;
+
+        final lowerT = rawTitle.toLowerCase();
+        final lowerQ = rawQuery.toLowerCase();
+        const hardVideoJunk = [
+          'full album',
+          'kompilasi',
+          'compilation',
+          '1 jam',
+          '1 hour',
+          '2 jam',
+          'nonstop',
+          'reaction',
+          'podcast',
+          'karaoke',
+          'choreography',
+          'fitness',
+          'dance tutorial',
+          'zumba',
+          'slowed',
+          'sped up',
+          'nightcore',
+          '8d audio',
+          'shorts',
+          'tiktok',
+          'ronaldo',
+          'messi',
+          'football',
+          'edit',
+        ];
+        for (final j in hardVideoJunk) {
+          if (lowerT.contains(j) && !lowerQ.contains(j)) return;
+        }
+
+        // Must match the user's query meaningfully
+        final allToks = _tokenizeNormalized('$rawTitle $rawChannel').toSet();
+        if (qTokens.length >= 2) {
+          final hits = qTokens.where(allToks.contains).length;
+          if (hits < qTokens.length) return;
+        }
+
+        // Clean title & extract real artist if video title uses "Artist - Title (Lyrics)"
+        var cleanedTitle = rawTitle
+            .replaceAll(
+              RegExp(
+                r'\s*[\(\[]\s*(official\s*(music\s*)?(video|audio|lyric\s*video)|lyrics?|audio|hq|hd|visualizer|4k|explicit)\s*[\)\]]',
+                caseSensitive: false,
+              ),
+              '',
+            )
+            .replaceAll(RegExp(r'\s{2,}'), ' ')
+            .trim();
+        var cleanedArtist = rawChannel;
+        var cleanedAlbum = 'Single';
+        var artUrl = _upgradeThumbnailToSquareHD(thumbUrl);
+
+        if (cleanedTitle.contains(' - ')) {
+          final split = cleanedTitle.split(' - ');
+          if (split.length == 2) {
+            final left = split[0].trim();
+            final right = split[1].trim();
+            final dzArtLower =
+                (dzTrack?['artist']?.toString() ?? '').toLowerCase();
+            if (dzArtLower.isNotEmpty &&
+                right.toLowerCase().contains(dzArtLower)) {
+              cleanedTitle = left;
+              cleanedArtist = right;
+            } else {
+              cleanedArtist = left;
+              cleanedTitle = right;
+            }
+          }
+        }
+
+        // Enrich with Deezer official studio metadata when title/artist/duration align!
+        if (dzTrack != null) {
+          final dzTitle = dzTrack['title']?.toString() ?? '';
+          final dzArtist = dzTrack['artist']?.toString() ?? '';
+          final dzAlbum = dzTrack['album']?.toString() ?? '';
+          final dzCover = dzTrack['cover']?.toString() ?? '';
+          final dzDur = (dzTrack['duration'] as int?) ?? 0;
+
+          final dzToks = _tokenizeNormalized('$dzTitle $dzArtist').toSet();
+          final dzHits = qTokens.where(dzToks.contains).length;
+          final durClose = dzDur <= 0 || (durationSec - dzDur).abs() <= 22;
+
+          if (dzTitle.isNotEmpty &&
+              dzArtist.isNotEmpty &&
+              durClose &&
+              (qTokens.isEmpty || dzHits >= qTokens.length)) {
+            cleanedTitle = dzTitle;
+            cleanedArtist = dzArtist;
+            if (dzAlbum.isNotEmpty) cleanedAlbum = dzAlbum;
+            if (dzCover.isNotEmpty) artUrl = dzCover;
+          }
+        }
+
+        final finalTitle = cleanedTitle.isNotEmpty ? cleanedTitle : rawTitle;
+        final finalArtist = cleanedArtist.isNotEmpty ? cleanedArtist : rawChannel;
+        final dedupeKey =
+            '${_tokenizeNormalized(finalTitle).join(' ')}|${_tokenizeNormalized(finalArtist).join(' ')}';
+        if (candidates.any((c) =>
+            '${_tokenizeNormalized(c.title).join(' ')}|${_tokenizeNormalized(c.artist).join(' ')}' ==
+            dedupeKey)) {
+          return;
+        }
+
+        candidates.add(
+          ZunifySong(
+            videoId: videoId,
+            title: finalTitle,
+            artist: finalArtist,
+            album: cleanedAlbum,
+            durationSeconds: durationSec,
+            thumbnailUrl: artUrl,
+            highResArtUrl: artUrl,
+            addedAt: DateTime.now(),
+          ),
+        );
+      }
+
+      for (final sec in sections) {
+        final secMap = sec as Map<String, dynamic>;
+
+        // 1. Top Result Card (`musicCardShelfRenderer`)
+        final card = secMap['musicCardShelfRenderer'] as Map<String, dynamic>?;
+        if (card != null) {
+          final tRuns = card['title']?['runs'] as List<dynamic>? ?? const [];
+          final cardTitle = tRuns
+              .map((r) => (r as Map<String, dynamic>)['text']?.toString() ?? '')
+              .join()
+              .trim();
+          final cardVid = tRuns.isNotEmpty
+              ? (tRuns.first as Map<String, dynamic>)['navigationEndpoint']
+                      ?['watchEndpoint']?['videoId']
+                  ?.toString()
+              : null;
+          final subRuns =
+              card['subtitle']?['runs'] as List<dynamic>? ?? const [];
+          final subParts = subRuns
+              .map((r) => (r as Map<String, dynamic>)['text']?.toString() ?? '')
+              .where((t) =>
+                  t.trim().isNotEmpty &&
+                  t.trim() != '•' &&
+                  t.trim().toLowerCase() != 'video' &&
+                  t.trim().toLowerCase() != 'lagu' &&
+                  t.trim().toLowerCase() != 'song')
+              .toList();
+          String ch = subParts.isNotEmpty ? subParts.first : 'Unknown Artist';
+          int dur = 200;
+          for (int i = subParts.length - 1; i >= 0; i--) {
+            final cand = subParts[i].trim().replaceAll('.', ':');
+            if (_durationTokenRegex.hasMatch(cand)) {
+              dur = _parseDurationText(cand);
+              break;
+            }
+          }
+          final thumbs = card['thumbnail']?['musicThumbnailRenderer']
+              ?['thumbnail']?['thumbnails'] as List<dynamic>?;
+          String thumb = cardVid != null
+              ? 'https://i.ytimg.com/vi/$cardVid/hqdefault.jpg'
+              : '';
+          if (thumbs != null && thumbs.isNotEmpty) {
+            thumb = (thumbs.last as Map<String, dynamic>)['url']?.toString() ??
+                thumb;
+          }
+          if (cardVid != null && cardVid.isNotEmpty && cardTitle.isNotEmpty) {
+            considerCandidate(
+              videoId: cardVid,
+              rawTitle: cardTitle,
+              rawChannel: ch,
+              durationSec: dur,
+              thumbUrl: thumb,
+            );
+          }
+        }
+
+        // 2. Lagu & Video Shelves (`musicShelfRenderer`)
+        final shelf = secMap['musicShelfRenderer'] as Map<String, dynamic>?;
+        if (shelf != null) {
+          final contents = shelf['contents'] as List<dynamic>? ?? const [];
+          for (final rawItem in contents.take(8)) {
+            final item = (rawItem as Map<String, dynamic>)
+                ['musicResponsiveListItemRenderer'] as Map<String, dynamic>?;
+            if (item == null) continue;
+            final vid = item['playlistItemData']?['videoId']?.toString();
+            if (vid == null || vid.isEmpty) continue;
+            final flex = item['flexColumns'] as List<dynamic>? ?? const [];
+            if (flex.isEmpty) continue;
+
+            final col0Runs = flex[0]['musicResponsiveListItemFlexColumnRenderer']
+                ?['text']?['runs'] as List<dynamic>?;
+            final title = col0Runs != null
+                ? col0Runs
+                    .map((r) =>
+                        (r as Map<String, dynamic>)['text']?.toString() ?? '')
+                    .join()
+                    .trim()
+                : '';
+            if (title.isEmpty) continue;
+
+            String ch = 'Unknown Artist';
+            int dur = 200;
+            if (flex.length > 1) {
+              final col1Runs =
+                  flex[1]['musicResponsiveListItemFlexColumnRenderer']?['text']
+                      ?['runs'] as List<dynamic>?;
+              if (col1Runs != null) {
+                final parts = col1Runs
+                    .map((r) =>
+                        (r as Map<String, dynamic>)['text']?.toString() ?? '')
+                    .where((t) =>
+                        t.trim().isNotEmpty &&
+                        t.trim() != '•' &&
+                        t.trim().toLowerCase() != 'video' &&
+                        t.trim().toLowerCase() != 'lagu' &&
+                        t.trim().toLowerCase() != 'song')
+                    .toList();
+                if (parts.isNotEmpty) ch = parts.first;
+                for (int i = parts.length - 1; i >= 0; i--) {
+                  final cand = parts[i].trim().replaceAll('.', ':');
+                  if (_durationTokenRegex.hasMatch(cand)) {
+                    dur = _parseDurationText(cand);
+                    break;
+                  }
+                }
+              }
+            }
+            final thumbs = item['thumbnail']?['musicThumbnailRenderer']
+                ?['thumbnail']?['thumbnails'] as List<dynamic>?;
+            String thumb = 'https://i.ytimg.com/vi/$vid/hqdefault.jpg';
+            if (thumbs != null && thumbs.isNotEmpty) {
+              thumb =
+                  (thumbs.last as Map<String, dynamic>)['url']?.toString() ??
+                      thumb;
+            }
+            considerCandidate(
+              videoId: vid,
+              rawTitle: title,
+              rawChannel: ch,
+              durationSec: dur,
+              thumbUrl: thumb,
+            );
+            if (candidates.length >= 4) break;
+          }
+        }
+        if (candidates.length >= 4) break;
+      }
+
+      return candidates;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<Map<String, dynamic>?> _fetchDeezerTopTrack(String query) async {
+    try {
+      final uri = Uri.parse('https://api.deezer.com/search').replace(
+        queryParameters: {'q': query, 'limit': '3'},
+      );
+      final res = await _http
+          .get(uri, headers: const {'User-Agent': 'Mozilla/5.0'})
+          .timeout(const Duration(seconds: 3));
+      if (res.statusCode != 200) return null;
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      final data = decoded is Map ? decoded['data'] as List<dynamic>? : null;
+      if (data == null || data.isEmpty) return null;
+      final first = data.first as Map<String, dynamic>;
+      final album = first['album'] as Map<String, dynamic>? ?? const {};
+      final artist = first['artist'] as Map<String, dynamic>? ?? const {};
+      return {
+        'title': first['title']?.toString() ?? '',
+        'artist': artist['name']?.toString() ?? '',
+        'album': album['title']?.toString() ?? '',
+        'cover': (album['cover_big'] ?? album['cover_xl'] ?? album['cover_medium'] ?? '')
+            .toString(),
+        'duration': (first['duration'] as num?)?.toInt() ?? 0,
+      };
+    } catch (_) {
+      return null;
     }
   }
 
@@ -311,8 +750,12 @@ class YTMusicService {
                   .toList();
               if (parts.isNotEmpty) artist = parts[0];
               if (parts.length >= 3) album = parts[1];
-              if (parts.length >= 2) {
-                durationSec = _parseDurationText(parts.last);
+              for (int pi = parts.length - 1; pi >= 0; pi--) {
+                final cand = parts[pi].trim().replaceAll('.', ':');
+                if (_durationTokenRegex.hasMatch(cand)) {
+                  durationSec = _parseDurationText(cand);
+                  break;
+                }
               }
             }
           }
@@ -625,18 +1068,31 @@ class YTMusicService {
 
     final visitorData = await _getVisitorData();
 
-    // AusDMusic's verified VISIONOS clients (SmartTube 1.04 & NewPipe 1.02)
+    // AusDMusic's verified VISIONOS + IOS fallback clients
     final visionOsClients = [
       {
+        'clientName': 'VISIONOS',
         'clientVersion': '1.04',
         'deviceModel': 'RealityDevice17,1',
+        'osName': 'visionOS',
         'osVersion': '26.6.0.23O770',
         'userAgent':
             'com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; US)',
       },
       {
+        'clientName': 'IOS',
+        'clientVersion': '20.10.4',
+        'deviceModel': 'iPhone16,2',
+        'osName': 'iOS',
+        'osVersion': '18.3.2.22D82',
+        'userAgent':
+            'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+      },
+      {
+        'clientName': 'VISIONOS',
         'clientVersion': '1.02',
         'deviceModel': 'RealityDevice14,1',
+        'osName': 'visionOS',
         'osVersion': '25.6.0.23O471',
         'userAgent':
             'com.google.visionos.youtube/1.02(RealityDevice14,1; U; CPU visionOS 25_6_0 like Mac OS X; US)',
@@ -650,13 +1106,13 @@ class YTMusicService {
         final cpn = _generateRandomToken(16);
 
         final clientContext = <String, dynamic>{
-          'clientName': 'VISIONOS',
+          'clientName': client['clientName'],
           'clientVersion': client['clientVersion'],
           'clientScreen': 'WATCH',
           'platform': 'MOBILE',
           'deviceMake': 'Apple',
           'deviceModel': client['deviceModel'],
-          'osName': 'visionOS',
+          'osName': client['osName'],
           'osVersion': client['osVersion'],
           'hl': 'en-GB',
           'gl': 'US',

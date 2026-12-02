@@ -768,11 +768,6 @@ class _IpodClassicPlayerState extends State<IpodClassicPlayer> {
 
     final String mainText =
         isBlankRest ? '' : activeLine.originalText.trim().toLowerCase();
-    final String? bgText = (!isBlankRest &&
-            activeLine.backgroundText != null &&
-            activeLine.backgroundText!.trim().isNotEmpty)
-        ? activeLine.backgroundText!.trim().toLowerCase()
-        : null;
     final String? romanizedText = (!isBlankRest &&
             player.showRomanization &&
             lyrics.hasNonLatinScript &&
@@ -825,21 +820,6 @@ class _IpodClassicPlayerState extends State<IpodClassicPlayer> {
                                 fontSize: baseFontSize,
                                 color: const Color(0xFF0A0A0A),
                               ),
-                              if (bgText != null) ...[
-                                const SizedBox(height: 6),
-                                Text(
-                                  bgText,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    fontFamily: 'sans-serif',
-                                    color: Color(0xFF71717A),
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w400,
-                                    letterSpacing: -0.4,
-                                    height: 1.2,
-                                  ),
-                                ),
-                              ],
                               if (romanizedText != null) ...[
                                 const SizedBox(height: 8),
                                 _buildBratJustifiedTextBlock(

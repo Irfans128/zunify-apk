@@ -35,10 +35,14 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
   // Deterministic Measured-Height LyricPlayhead Engine
   final Map<int, double> _lineHeights = {};
+  final Map<int, GlobalKey> _lyricItemKeys = {};
+  final GlobalKey _lyricsViewportKey = GlobalKey();
   double _lyricsViewportHeight = 360.0;
   int _lastScrolledLyricIdx = -99;
+  int _lastLyricLineCount = 0;
   String? _lastSongId;
   bool _userScrollingLyrics = false;
+  bool _pendingInitialLyricSnap = false;
   bool _isDraggingSeekSlider = false;
   double? _dragSeekMs;
   double _dismissDragOffset = 0.0;
@@ -192,36 +196,56 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     int activeIdx,
     int totalLines, {
     bool force = false,
+    bool instant = false,
   }) {
     if (!_showLyricsView || _userScrollingLyrics || totalLines <= 0) return;
     if (!_lyricsScrollController.hasClients) return;
 
     if (_lastSongId != videoId) {
       _lineHeights.clear();
+      _lyricItemKeys.clear();
       _lastSongId = videoId;
       _lastScrolledLyricIdx = -99;
     }
 
     final targetIdx = activeIdx < 0 ? 0 : activeIdx.clamp(0, totalLines - 1);
-    if (!force && _lastScrolledLyricIdx == activeIdx) return;
-
-    double sumBefore = 0.0;
-    for (int i = 0; i < targetIdx; i++) {
-      sumBefore += (_lineHeights[i] ?? 72.0);
-    }
-
-    final activeHeight = _lineHeights[targetIdx] ?? 76.0;
-    final desiredPlayheadShift =
-        ((_lyricsViewportHeight * 0.24) - 68.0 - (activeHeight * 0.15))
-            .clamp(-12.0, 56.0);
+    if (!force && !instant && _lastScrolledLyricIdx == activeIdx) return;
 
     final maxExt = _lyricsScrollController.position.maxScrollExtent;
-    final rawTarget = targetIdx == 0 ? 0.0 : (sumBefore - desiredPlayheadShift);
-    final targetOffset = rawTarget.clamp(0.0, maxExt);
+    double targetOffset;
+
+    // Prefer exact rendered RenderBox position when available (zero height-guess drift!)
+    final itemCtx = _lyricItemKeys[targetIdx]?.currentContext;
+    final viewportCtx = _lyricsViewportKey.currentContext;
+    if (itemCtx != null && viewportCtx != null) {
+      final itemBox = itemCtx.findRenderObject() as RenderBox?;
+      final vpBox = viewportCtx.findRenderObject() as RenderBox?;
+      if (itemBox != null &&
+          vpBox != null &&
+          itemBox.hasSize &&
+          vpBox.hasSize) {
+        final itemTopInViewport =
+            itemBox.localToGlobal(Offset.zero, ancestor: vpBox).dy;
+        final desiredTop =
+            ((vpBox.size.height * 0.28) - (itemBox.size.height * 0.25))
+                .clamp(52.0, vpBox.size.height * 0.40);
+        targetOffset = (_lyricsScrollController.offset +
+                (itemTopInViewport - desiredTop))
+            .clamp(0.0, maxExt);
+      } else {
+        targetOffset = _estimateLyricOffset(targetIdx, maxExt);
+      }
+    } else {
+      targetOffset = _estimateLyricOffset(targetIdx, maxExt);
+    }
 
     _lastScrolledLyricIdx = activeIdx;
 
-    if ((targetOffset - _lyricsScrollController.offset).abs() > 1.5) {
+    if (instant) {
+      if ((targetOffset - _lyricsScrollController.offset).abs() > 0.5) {
+        _lyricsScrollController.jumpTo(targetOffset);
+      }
+    } else if ((targetOffset - _lyricsScrollController.offset).abs() > 1.5) {
       final dur = context.read<ThemeProvider>().animDuration(360);
       _lyricsScrollController.animateTo(
         targetOffset,
@@ -229,6 +253,54 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         curve: Curves.easeOutCubic,
       );
     }
+  }
+
+  double _estimateLyricOffset(int targetIdx, double maxExt) {
+    double sumBefore = 0.0;
+    for (int i = 0; i < targetIdx; i++) {
+      sumBefore += (_lineHeights[i] ?? 82.0);
+    }
+    final activeHeight = _lineHeights[targetIdx] ?? 82.0;
+    final desiredPlayheadShift =
+        ((_lyricsViewportHeight * 0.24) - 68.0 - (activeHeight * 0.15))
+            .clamp(-12.0, 56.0);
+    final rawTarget = targetIdx == 0 ? 0.0 : (sumBefore - desiredPlayheadShift);
+    return rawTarget.clamp(0.0, maxExt);
+  }
+
+  void _openLyricsAndSnap(PlayerProvider player) {
+    final song = player.currentSong;
+    final total = player.currentLyrics?.lines.length ?? 0;
+    setState(() {
+      _showLyricsView = true;
+      _userScrollingLyrics = false;
+      _lastScrolledLyricIdx = -99;
+      _pendingInitialLyricSnap = true;
+    });
+    if (song == null || total <= 0) return;
+    // Frame 1: jump immediately once SingleChildScrollView attaches
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_showLyricsView) return;
+      _scrollToActiveLyric(
+        song.videoId,
+        player.activeLyricIndex,
+        total,
+        force: true,
+        instant: true,
+      );
+      // Frame 2: fine-tune exact RenderBox offset after all lyric heights lay out
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_showLyricsView) return;
+        _pendingInitialLyricSnap = false;
+        _scrollToActiveLyric(
+          song.videoId,
+          player.activeLyricIndex,
+          player.currentLyrics?.lines.length ?? total,
+          force: true,
+          instant: true,
+        );
+      });
+    });
   }
 
   void _openShareModal(BuildContext context, PlayerProvider player) {
@@ -275,16 +347,30 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
     if (_lastSongId != song.videoId) {
       _lineHeights.clear();
+      _lyricItemKeys.clear();
       _lastSongId = song.videoId;
       _lastScrolledLyricIdx = -99;
+      _lastLyricLineCount = 0;
+      if (_showLyricsView) _pendingInitialLyricSnap = true;
+    }
+
+    if (_showLyricsView && totalLyricLines > 0 && _lastLyricLineCount != totalLyricLines) {
+      _lastLyricLineCount = totalLyricLines;
+      _pendingInitialLyricSnap = true;
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      final useInstant = _pendingInitialLyricSnap;
+      if (useInstant && _lyricsScrollController.hasClients && totalLyricLines > 0) {
+        _pendingInitialLyricSnap = false;
+      }
       _scrollToActiveLyric(
         song.videoId,
         player.activeLyricIndex,
         totalLyricLines,
+        force: useInstant,
+        instant: useInstant,
       );
     });
 
@@ -309,21 +395,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           theme: theme,
           showLyrics: _showLyricsView,
           onToggleLyrics: () {
-            setState(() {
-              _showLyricsView = !_showLyricsView;
-              _userScrollingLyrics = false;
-              _lastScrolledLyricIdx = -99;
-            });
             if (_showLyricsView) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (!mounted) return;
-                _scrollToActiveLyric(
-                  song.videoId,
-                  player.activeLyricIndex,
-                  totalLyricLines,
-                  force: true,
-                );
-              });
+              setState(() => _showLyricsView = false);
+            } else {
+              _openLyricsAndSnap(player);
             }
           },
           onMenuTap: () => Navigator.pop(context),
@@ -510,11 +585,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                   }
                                   if (vy < -260 || _artDragCumulativeDy < -65) {
                                     HapticFeedback.selectionClick();
-                                    setState(() {
-                                      _showLyricsView = true;
-                                      _userScrollingLyrics = false;
-                                      _lastScrolledLyricIdx = -99;
-                                    });
+                                    _openLyricsAndSnap(player);
                                   } else if (vy > 340) {
                                     HapticFeedback.lightImpact();
                                     Navigator.pop(context);
@@ -584,23 +655,47 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                             },
                                           );
                                         },
-                                        child: theme.playerCoverStyle == 'vinyl'
-                                            ? VinylDiscWidget(
-                                                imageUrl: song.highResArtUrl,
-                                                localImagePath:
-                                                    song.localArtPath,
-                                                isPlaying: player.isPlaying,
-                                                accentColor: accent,
-                                                size: availableForArt,
-                                              )
-                                            : _buildModern3DAlbumArtwork(
-                                                imageUrl: song.highResArtUrl,
-                                                isPlaying: player.isPlaying,
-                                                accent: accent,
-                                                ambient: ambient,
-                                                theme: theme,
-                                                size: availableForArt,
-                                              ),
+                                        child: AnimatedSwitcher(
+                                          duration: theme.animDuration(320),
+                                          switchInCurve: Curves.easeOutCubic,
+                                          switchOutCurve: Curves.easeInCubic,
+                                          transitionBuilder: (child, anim) =>
+                                              FadeTransition(
+                                            opacity: anim,
+                                            child: ScaleTransition(
+                                              scale: Tween<double>(
+                                                begin: 0.96,
+                                                end: 1.0,
+                                              ).animate(anim),
+                                              child: child,
+                                            ),
+                                          ),
+                                          child: KeyedSubtree(
+                                            key: ValueKey(
+                                              '${song.videoId}_${theme.playerCoverStyle}',
+                                            ),
+                                            child: theme.playerCoverStyle ==
+                                                    'vinyl'
+                                                ? VinylDiscWidget(
+                                                    imageUrl:
+                                                        song.highResArtUrl,
+                                                    localImagePath:
+                                                        song.localArtPath,
+                                                    isPlaying: player.isPlaying,
+                                                    accentColor: accent,
+                                                    size: availableForArt,
+                                                  )
+                                                : _buildModern3DAlbumArtwork(
+                                                    imageUrl:
+                                                        song.highResArtUrl,
+                                                    isPlaying: player.isPlaying,
+                                                    accent: accent,
+                                                    ambient: ambient,
+                                                    theme: theme,
+                                                    size: availableForArt,
+                                                  ),
+                                          ),
+                                        ),
                                       ),
                                       Positioned(
                                         right: 10,
@@ -1707,21 +1802,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             tooltip: 'Lirik Lagu',
             isActive: _showLyricsView,
             onTap: () {
-              setState(() {
-                _showLyricsView = !_showLyricsView;
-                _userScrollingLyrics = false;
-                _lastScrolledLyricIdx = -99;
-              });
               if (_showLyricsView) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (!mounted) return;
-                  _scrollToActiveLyric(
-                    song.videoId,
-                    player.activeLyricIndex,
-                    totalLyricLines,
-                    force: true,
-                  );
+                setState(() {
+                  _showLyricsView = false;
+                  _pendingInitialLyricSnap = false;
                 });
+              } else {
+                _openLyricsAndSnap(player);
               }
             },
           ),
@@ -2957,12 +3044,12 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
         // Synced Lyrics Viewport (Zero horizontal overflow + Spotify/Apple Music 2-Side Duet Support!)
         Expanded(
+          key: _lyricsViewportKey,
           child: LayoutBuilder(
             builder: (context, constraints) {
               _lyricsViewportHeight = constraints.maxHeight;
               final double viewportW = constraints.maxWidth;
-              final bool isDuetSong =
-                  lyrics.hasMultipleSingers && !theme.lyricsCenterAligned;
+              final bool isDuetSong = lyrics.hasMultipleSingers;
               const double topSafePad = 56.0;
               final double bottomSafePad =
                   (constraints.maxHeight * 0.56).clamp(140.0, 260.0);
@@ -3006,11 +3093,12 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                     ? lyrics.lines[index + 1].timestamp
                                     : player.duration;
 
-                            // Spotify/Apple Music 2-side alignment when duet singers alternate (v1 left, v2 right, group center)
+                            // Spotify/Apple Music 2-side alignment when singers alternate (v1 left, v2 right, group center)
                             final bool isRightSinger =
                                 isDuetSong && line.vocalAgent == 'v2';
-                            final bool isCenterLine = theme.lyricsCenterAligned ||
-                                (isDuetSong && line.vocalAgent == 'group');
+                            final bool isCenterLine = isDuetSong
+                                ? line.vocalAgent == 'group'
+                                : theme.lyricsCenterAligned;
 
                             final Alignment scaleAnchor = isCenterLine
                                 ? Alignment.center
@@ -3089,7 +3177,12 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                               );
                             }
 
+                            final itemKey = _lyricItemKeys.putIfAbsent(
+                              index,
+                              () => GlobalKey(),
+                            );
                             return _MeasuredLyricItem(
+                              key: itemKey,
                               index: index,
                               onHeightMeasured: (idx, h) {
                                 final prev = _lineHeights[idx];
@@ -3367,9 +3460,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         ? TextAlign.center
         : (rightAligned ? TextAlign.right : TextAlign.left);
 
-    final hasBg =
-        line.backgroundText != null && line.backgroundText!.trim().isNotEmpty;
-
     Widget buildWordSafeText(String txt, TextStyle style) {
       return ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxWidth),
@@ -3397,22 +3487,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
               textAlign: textAlign,
               softWrap: true,
             ),
-            if (hasBg) ...[
-              const SizedBox(height: 3),
-              Text(
-                '(${line.backgroundText!})',
-                textAlign: textAlign,
-                softWrap: true,
-                style: GoogleFonts.plusJakartaSans(
-                  color: fgColor.withOpacity(
-                    (inactiveOpacity * 0.72).clamp(0.10, 0.45),
-                  ),
-                  fontSize: 16.0 * fontScale,
-                  fontWeight: FontWeight.w700,
-                  height: 1.25,
-                ),
-              ),
-            ],
             if (romanizedText != null && romanizedText.isNotEmpty) ...[
               const SizedBox(height: 4),
               Text(
@@ -3524,23 +3598,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       : null,
                 ),
               ),
-
-            // Separated Background / Filler Vocal Ad-Lib (Apple Music Style)
-            if (hasBg) ...[
-              const SizedBox(height: 5),
-              Text(
-                '(${line.backgroundText!})',
-                textAlign: textAlign,
-                softWrap: true,
-                style: GoogleFonts.plusJakartaSans(
-                  color: theme.textSecondary.withOpacity(0.78),
-                  fontSize: 16.5 * fontScale,
-                  fontWeight: FontWeight.w700,
-                  height: 1.24,
-                  letterSpacing: -0.25,
-                ),
-              ),
-            ],
 
             if (romanizedText != null && romanizedText.isNotEmpty) ...[
               const SizedBox(height: 6),

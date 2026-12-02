@@ -379,35 +379,47 @@ class LiquidGlassBox extends StatelessWidget {
       return brutalCard;
     }
 
-    // Liquid Glass Mode — Crystal-clear chromatic refraction (zero muddy gray)
+    // Liquid Glass Mode — Deep Smoked Obsidian (OLED) & Refined Translucent Dark Glass
+    final isOled = theme.oledPureBlack;
     final hasCustomTint = tintColor != null && tintColor != Colors.white;
     final prismPrimary = hasCustomTint
         ? baseTint
-        : Color.lerp(Colors.white, theme.accentColor, 0.46)!;
+        : Color.lerp(Colors.white, theme.accentColor, isOled ? 0.24 : 0.34)!;
     final prismSecondary =
-        Color.lerp(prismPrimary, theme.secondaryAccentColor, 0.40)!;
+        Color.lerp(prismPrimary, theme.secondaryAccentColor, 0.32)!;
+
+    final List<Color> surfaceColors = isOled
+        ? [
+            Color.lerp(const Color(0xFF12151E), prismPrimary, hasCustomTint ? 0.16 : 0.04)!
+                .withOpacity((0.78 + tintOpacity * 0.45).clamp(0.72, 0.94)),
+            const Color(0xFF0A0C12)
+                .withOpacity((0.84 + tintOpacity * 0.30).clamp(0.78, 0.95)),
+            Color.lerp(const Color(0xFF090B10), prismSecondary, hasCustomTint ? 0.12 : 0.03)!
+                .withOpacity((0.86 + tintOpacity * 0.25).clamp(0.82, 0.96)),
+          ]
+        : [
+            Color.lerp(const Color(0xFF171D2E), prismPrimary, hasCustomTint ? 0.24 : 0.10)!
+                .withOpacity((0.44 + tintOpacity * 0.85).clamp(0.38, 0.78)),
+            const Color(0xFF0E1320)
+                .withOpacity((0.52 + tintOpacity * 0.65).clamp(0.46, 0.82)),
+            Color.lerp(const Color(0xFF0C101C), prismSecondary, hasCustomTint ? 0.18 : 0.08)!
+                .withOpacity((0.54 + tintOpacity * 0.65).clamp(0.48, 0.84)),
+          ];
 
     Widget innerSurface = CustomPaint(
       foregroundPainter: _LiquidGlassRimPainter(
         borderRadius: borderRadius,
-        rimIntensity: (rimIntensity * 1.12).clamp(0.0, 0.92),
+        rimIntensity: (rimIntensity * (isOled ? 0.72 : 0.94)).clamp(0.0, 0.82),
         accentTint: prismPrimary,
       ),
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(borderRadius),
           gradient: LinearGradient(
-            begin: const Alignment(-0.94, -0.96),
-            end: const Alignment(0.94, 0.96),
-            colors: [
-              Colors.white.withOpacity((tintOpacity + 0.085).clamp(0.0, 0.42)),
-              Color.lerp(Colors.white, prismPrimary, 0.55)!
-                  .withOpacity((tintOpacity + 0.045).clamp(0.0, 0.34)),
-              prismSecondary
-                  .withOpacity((tintOpacity + 0.030).clamp(0.0, 0.30)),
-              prismPrimary.withOpacity((tintOpacity + 0.075).clamp(0.0, 0.38)),
-            ],
-            stops: const [0.0, 0.36, 0.74, 1.0],
+            begin: const Alignment(-0.92, -0.96),
+            end: const Alignment(0.92, 0.96),
+            colors: surfaceColors,
+            stops: const [0.0, 0.48, 1.0],
           ),
         ),
         child: Container(
@@ -754,8 +766,8 @@ class IosGlassPillButton extends StatelessWidget {
         borderRadius: height / 2,
         padding: padding,
         tintColor: isActive ? accent : Colors.white,
-        tintOpacity: isActive ? 0.25 : 0.09,
-        rimIntensity: isActive ? 0.56 : 0.34,
+        tintOpacity: isActive ? 0.25 : 0.055,
+        rimIntensity: isActive ? 0.54 : 0.24,
         alignment: Alignment.center,
         enableSpring: false,
         child: Row(
@@ -849,22 +861,23 @@ class ZunifySheetContainer extends StatelessWidget {
       );
     }
 
-    // Real-Time Frosted Optical Liquid Glass Sheet
+    // Real-Time Frosted Obsidian / Liquid Glass Sheet
+    final isOled = theme.oledPureBlack;
     final accent = theme.accentColor;
     final secondary = theme.secondaryAccentColor;
-    final sigma = (blurSigma ?? (theme.glassBlurSigma * 1.18)).clamp(
-      16.0,
-      36.0,
+    final sigma = (blurSigma ?? (theme.glassBlurSigma * 1.12)).clamp(
+      14.0,
+      32.0,
     );
 
     return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
         child: CustomPaint(
           foregroundPainter: _LiquidGlassRimPainter(
-            borderRadius: 30,
-            rimIntensity: 0.48,
+            borderRadius: 28,
+            rimIntensity: isOled ? 0.34 : 0.42,
             accentTint: accent,
           ),
           child: Container(
@@ -873,30 +886,29 @@ class ZunifySheetContainer extends StatelessWidget {
             padding: padding,
             decoration: BoxDecoration(
               borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(30)),
+                  const BorderRadius.vertical(top: Radius.circular(28)),
               gradient: LinearGradient(
-                begin: const Alignment(-0.90, -1.0),
-                end: const Alignment(0.90, 1.0),
-                colors: [
-                  Color.lerp(
-                    const Color(0xFF10182E),
-                    accent,
-                    0.26,
-                  )!
-                      .withOpacity(0.76),
-                  const Color(0xFF0A0F1E).withOpacity(0.80),
-                  Color.lerp(
-                    const Color(0xFF090D1A),
-                    secondary,
-                    0.20,
-                  )!
-                      .withOpacity(0.84),
-                ],
-                stops: const [0.0, 0.52, 1.0],
+                begin: const Alignment(-0.85, -1.0),
+                end: const Alignment(0.85, 1.0),
+                colors: isOled
+                    ? [
+                        Color.lerp(const Color(0xFF0E1016), accent, 0.06)!
+                            .withOpacity(0.95),
+                        const Color(0xFF090B0F).withOpacity(0.96),
+                        const Color(0xFF06080B).withOpacity(0.98),
+                      ]
+                    : [
+                        Color.lerp(const Color(0xFF131826), accent, 0.10)!
+                            .withOpacity(0.88),
+                        const Color(0xFF0C101B).withOpacity(0.91),
+                        Color.lerp(const Color(0xFF090C15), secondary, 0.08)!
+                            .withOpacity(0.94),
+                      ],
+                stops: const [0.0, 0.50, 1.0],
               ),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withOpacity(0.45),
+                  color: Colors.black.withOpacity(0.55),
                   blurRadius: 32,
                   offset: const Offset(0, -8),
                 ),
@@ -1091,6 +1103,8 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
         context.select<ThemeProvider, bool>((t) => t.isClassicIpod);
     final isLight =
         context.select<ThemeProvider, bool>((t) => t.isLightCanvas);
+    final isOled =
+        context.select<ThemeProvider, bool>((t) => t.oledPureBlack);
     final blurMult =
         context.select<ThemeProvider, double>((t) => t.blurIntensity);
     final animSpeed = context
@@ -1099,7 +1113,13 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
     _syncTickerState(isStaticOverride: isBrutal || isIpod);
 
     final effectiveIntensity =
-        (widget.intensity * (0.64 + 0.42 * blurMult)).clamp(0.20, 0.74);
+        (widget.intensity * (0.64 + 0.42 * blurMult)).clamp(0.20, 0.72);
+    final double artBackdropOpacity = isOled
+        ? (effectiveIntensity * 0.30).clamp(0.0, 0.22)
+        : (effectiveIntensity * 0.72).clamp(0.0, 0.62);
+    final double orbIntensity = isOled
+        ? (effectiveIntensity * 0.34).clamp(0.06, 0.24)
+        : (effectiveIntensity * 0.76).clamp(0.14, 0.54);
     final blurSigma = (44.0 * blurMult).clamp(20.0, 54.0);
     final speedFactor = (1.0 / animSpeed).clamp(0.55, 1.45);
 
@@ -1119,9 +1139,9 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
                         Color(0xFFDCE1E7),
                       ]
                     : const [
-                        Color(0xFF171920),
-                        Color(0xFF101115),
-                        Color(0xFF0A0B0E),
+                        Color(0xFF12141B),
+                        Color(0xFF0B0C10),
+                        Color(0xFF06070A),
                       ],
               ),
             ),
@@ -1160,7 +1180,7 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
               ColoredBox(color: widget.baseColor),
               if (widget.imageUrl != null && widget.imageUrl!.isNotEmpty)
                 Opacity(
-                  opacity: (effectiveIntensity * 0.86).clamp(0.0, 0.78),
+                  opacity: artBackdropOpacity,
                   child: ImageFiltered(
                     imageFilter: ImageFilter.blur(
                       sigmaX: blurSigma,
@@ -1193,10 +1213,9 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
                   isComplex: true,
                   painter: _LiquidOrbsPainter(
                     phase: t,
-                    primaryColor:
-                        widget.primaryColor.withOpacity(effectiveIntensity),
-                    secondaryColor: widget.secondaryColor
-                        .withOpacity(effectiveIntensity * 0.90),
+                    primaryColor: widget.primaryColor.withOpacity(orbIntensity),
+                    secondaryColor:
+                        widget.secondaryColor.withOpacity(orbIntensity * 0.85),
                   ),
                 );
               },
@@ -1214,12 +1233,18 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [
-                        widget.baseColor.withOpacity(0.20),
-                        widget.baseColor.withOpacity(0.44),
-                        widget.baseColor.withOpacity(0.76),
-                      ],
-                      stops: const [0.0, 0.52, 1.0],
+                      colors: isOled
+                          ? [
+                              widget.baseColor.withOpacity(0.56),
+                              widget.baseColor.withOpacity(0.78),
+                              widget.baseColor.withOpacity(0.95),
+                            ]
+                          : [
+                              widget.baseColor.withOpacity(0.30),
+                              widget.baseColor.withOpacity(0.54),
+                              widget.baseColor.withOpacity(0.84),
+                            ],
+                      stops: const [0.0, 0.50, 1.0],
                     ),
                   ),
                 ),
@@ -1258,7 +1283,7 @@ class _NeoBrutalistBackdropPainter extends CustomPainter {
         center: const Alignment(0.85, -0.82),
         radius: 0.95,
         colors: [
-          accentColor.withOpacity(isLightCanvas ? 0.16 : 0.12),
+          accentColor.withOpacity(isLightCanvas ? 0.16 : 0.07),
           Colors.transparent,
         ],
       ).createShader(rect);
@@ -1268,7 +1293,7 @@ class _NeoBrutalistBackdropPainter extends CustomPainter {
     final dotPaint = Paint()
       ..color = isLightCanvas
           ? const Color(0xFF111111).withOpacity(0.11)
-          : Colors.white.withOpacity(0.06)
+          : Colors.white.withOpacity(0.042)
       ..style = PaintingStyle.fill;
     const step = 22.0;
     for (double y = 14; y < size.height; y += step) {

@@ -211,9 +211,11 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
     return LiquidGlassBox(
       borderRadius: isBrutal ? 16 : (isIpod ? 18 : 28),
-      tintColor: (isBrutal || isIpod) ? Colors.white : theme.playerAmbientColor,
-      tintOpacity: 0.16,
-      rimIntensity: 0.48,
+      tintColor: (isBrutal || isIpod)
+          ? Colors.white
+          : (theme.oledPureBlack ? Colors.white : theme.playerAmbientColor),
+      tintOpacity: theme.oledPureBlack ? 0.10 : 0.14,
+      rimIntensity: theme.oledPureBlack ? 0.36 : 0.44,
       enableBlur: true,
       enableShadow: true,
       child: Column(
@@ -302,13 +304,20 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                             gradient: LinearGradient(
                               begin: Alignment.topLeft,
                               end: Alignment.bottomRight,
-                              colors: [
-                                Colors.white.withOpacity(0.18),
-                                accent.withOpacity(0.26),
-                              ],
+                              colors: theme.oledPureBlack
+                                  ? [
+                                      accent.withOpacity(0.18),
+                                      accent.withOpacity(0.09),
+                                    ]
+                                  : [
+                                      Colors.white.withOpacity(0.12),
+                                      accent.withOpacity(0.20),
+                                    ],
                             ),
                             border: Border.all(
-                              color: Colors.white.withOpacity(0.32),
+                              color: theme.oledPureBlack
+                                  ? accent.withOpacity(0.32)
+                                  : Colors.white.withOpacity(0.22),
                               width: 1.0,
                             ),
                           ),
