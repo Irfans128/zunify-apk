@@ -311,10 +311,10 @@ class YTMusicService {
 
       final tabs = data['contents']?['tabbedSearchResultsRenderer']?['tabs']
           as List<dynamic>?;
-      final sections = tabs != null && tabs.isNotEmpty
-          ? tabs[0]['tabRenderer']?['content']?['sectionListRenderer']
-              ?['contents'] as List<dynamic>?
-          : null;
+      if (tabs == null || tabs.isEmpty) return const [];
+      final firstTab = tabs[0] as Map<String, dynamic>?;
+      final sections = firstTab?['tabRenderer']?['content']
+          ?['sectionListRenderer']?['contents'] as List<dynamic>?;
       if (sections == null) return const [];
 
       final candidates = <ZunifySong>[];
@@ -463,11 +463,13 @@ class YTMusicService {
               .map((r) => (r as Map<String, dynamic>)['text']?.toString() ?? '')
               .join()
               .trim();
-          final cardVid = tRuns.isNotEmpty
-              ? (tRuns.first as Map<String, dynamic>)['navigationEndpoint']
-                      ?['watchEndpoint']?['videoId']
-                  ?.toString()
-              : null;
+          String? cardVid;
+          if (tRuns.isNotEmpty) {
+            final firstRunMap = tRuns.first as Map<String, dynamic>?;
+            cardVid = firstRunMap?['navigationEndpoint']?['watchEndpoint']
+                    ?['videoId']
+                ?.toString();
+          }
           final subRuns =
               card['subtitle']?['runs'] as List<dynamic>? ?? const [];
           final subParts = subRuns

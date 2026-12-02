@@ -2966,7 +2966,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     ThemeProvider theme,
     Color accent,
   ) {
-    final isBrutal = theme.isNeoBrutalism;
     final SyncedLyrics? lyrics = player.currentLyrics;
     if (player.isLoadingLyrics) {
       return Center(
@@ -4382,6 +4381,7 @@ class _MeasuredLyricItem extends StatefulWidget {
   final Widget child;
 
   const _MeasuredLyricItem({
+    super.key,
     required this.index,
     required this.onHeightMeasured,
     required this.child,
