@@ -52,6 +52,12 @@ class YTMusicService {
       'https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false';
   static const String _swJsDataUrl = 'https://www.youtube.com/sw.js_data';
   static const String _webRemixVersion = '1.20250501.03.00';
+  static const Map<String, String> _webRemixHeaders = {
+    'Content-Type': 'application/json',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    'Origin': 'https://music.youtube.com',
+    'Referer': 'https://music.youtube.com/',
+  };
   static final RegExp _durationTokenRegex = RegExp(r'^\d{1,2}:\d{2}(?::\d{2})?$');
 
   static const String _alphaNumChars =

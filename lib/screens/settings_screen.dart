@@ -887,7 +887,6 @@ class SettingsScreen extends StatelessWidget {
       backgroundColor: Colors.transparent,
       builder: (_) => Consumer<ThemeProvider>(
         builder: (context, theme, _) {
-          final accent = theme.accentColor;
           final isBrutal = theme.isNeoBrutalism;
           return ZunifySheetContainer(
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
