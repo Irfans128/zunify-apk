@@ -147,22 +147,13 @@ class _IosSpringButtonState extends State<IosSpringButton> {
                     child: IgnorePointer(
                       child: AnimatedOpacity(
                         opacity: _pressed ? 1.0 : 0.0,
-                        duration: Duration(milliseconds: _pressed ? 60 : 210),
+                        duration: Duration(milliseconds: _pressed ? 55 : 180),
                         curve: Curves.easeOut,
                         child: DecoratedBox(
                           decoration: BoxDecoration(
                             borderRadius:
                                 BorderRadius.circular(widget.borderRadius),
-                            gradient: RadialGradient(
-                              center: const Alignment(-0.25, -0.35),
-                              radius: 1.15,
-                              colors: [
-                                Colors.white.withOpacity(0.18),
-                                Colors.white.withOpacity(0.05),
-                                Colors.transparent,
-                              ],
-                              stops: const [0.0, 0.55, 1.0],
-                            ),
+                            color: Colors.white.withOpacity(0.11),
                           ),
                         ),
                       ),
@@ -431,14 +422,15 @@ class LiquidGlassBox extends StatelessWidget {
       ),
     );
 
-    if (enableBlur) {
-      final sigma = blurSigma ?? theme.glassBlurSigma;
+    final effectiveSigma = blurSigma ?? theme.glassBlurSigma;
+    if (enableBlur && !isOled && effectiveSigma > 0.5) {
+      final sigma = effectiveSigma.clamp(8.0, 12.0);
       innerSurface = ClipRRect(
         borderRadius: BorderRadius.circular(borderRadius),
         child: BackdropFilter(
           filter: ImageFilter.blur(
-            sigmaX: sigma.clamp(12.0, 30.0),
-            sigmaY: sigma.clamp(12.0, 30.0),
+            sigmaX: sigma,
+            sigmaY: sigma,
           ),
           child: innerSurface,
         ),
@@ -528,7 +520,11 @@ class IosGlassIconButton extends StatelessWidget {
 
     if (theme.isClassicIpod) {
       final fill = isActive ? accent : theme.ipodWheelBg;
-      final fg = isActive ? Colors.white : theme.textPrimary;
+      final fg = isActive
+          ? (accent.computeLuminance() > 0.45
+              ? const Color(0xFF111111)
+              : Colors.white)
+          : theme.textPrimary;
       Widget btn = IosSpringButton(
         onTap: onTap,
         scaleDown: 0.90,
@@ -655,7 +651,11 @@ class IosGlassPillButton extends StatelessWidget {
 
     if (theme.isClassicIpod) {
       final fill = isActive ? accent : theme.cardBgColor;
-      final fg = isActive ? Colors.white : theme.textPrimary;
+      final fg = isActive
+          ? (accent.computeLuminance() > 0.45
+              ? const Color(0xFF111111)
+              : Colors.white)
+          : theme.textPrimary;
       return IosSpringButton(
         onTap: onTap,
         scaleDown: 0.94,
@@ -862,62 +862,68 @@ class ZunifySheetContainer extends StatelessWidget {
       );
     }
 
-    // Real-Time Frosted Obsidian / Liquid Glass Sheet
+    // Lightweight Frosted Obsidian / Liquid Glass Sheet
     final isOled = theme.oledPureBlack;
     final accent = theme.accentColor;
     final secondary = theme.secondaryAccentColor;
-    final sigma = (blurSigma ?? (theme.glassBlurSigma * 1.12)).clamp(
-      14.0,
-      32.0,
+    final sigma = (blurSigma ?? 14.0).clamp(10.0, 14.0);
+
+    final sheetBody = CustomPaint(
+      foregroundPainter: _LiquidGlassRimPainter(
+        borderRadius: 28,
+        rimIntensity: isOled ? 0.32 : 0.40,
+        accentTint: accent,
+      ),
+      child: Container(
+        height: height,
+        constraints: constraints,
+        padding: padding,
+        decoration: BoxDecoration(
+          borderRadius:
+              const BorderRadius.vertical(top: Radius.circular(28)),
+          gradient: LinearGradient(
+            begin: const Alignment(-0.85, -1.0),
+            end: const Alignment(0.85, 1.0),
+            colors: isOled
+                ? [
+                    Color.lerp(const Color(0xFF0E1016), accent, 0.06)!
+                        .withOpacity(0.96),
+                    const Color(0xFF090B0F).withOpacity(0.97),
+                    const Color(0xFF06080B).withOpacity(0.99),
+                  ]
+                : [
+                    Color.lerp(const Color(0xFF131826), accent, 0.10)!
+                        .withOpacity(0.90),
+                    const Color(0xFF0C101B).withOpacity(0.93),
+                    Color.lerp(const Color(0xFF090C15), secondary, 0.08)!
+                        .withOpacity(0.96),
+                  ],
+            stops: const [0.0, 0.50, 1.0],
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.48),
+              blurRadius: 24,
+              offset: const Offset(0, -6),
+            ),
+          ],
+        ),
+        child: child,
+      ),
     );
+
+    if (isOled) {
+      return ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        child: sheetBody,
+      );
+    }
 
     return ClipRRect(
       borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
-        child: CustomPaint(
-          foregroundPainter: _LiquidGlassRimPainter(
-            borderRadius: 28,
-            rimIntensity: isOled ? 0.34 : 0.42,
-            accentTint: accent,
-          ),
-          child: Container(
-            height: height,
-            constraints: constraints,
-            padding: padding,
-            decoration: BoxDecoration(
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(28)),
-              gradient: LinearGradient(
-                begin: const Alignment(-0.85, -1.0),
-                end: const Alignment(0.85, 1.0),
-                colors: isOled
-                    ? [
-                        Color.lerp(const Color(0xFF0E1016), accent, 0.06)!
-                            .withOpacity(0.95),
-                        const Color(0xFF090B0F).withOpacity(0.96),
-                        const Color(0xFF06080B).withOpacity(0.98),
-                      ]
-                    : [
-                        Color.lerp(const Color(0xFF131826), accent, 0.10)!
-                            .withOpacity(0.88),
-                        const Color(0xFF0C101B).withOpacity(0.91),
-                        Color.lerp(const Color(0xFF090C15), secondary, 0.08)!
-                            .withOpacity(0.94),
-                      ],
-                stops: const [0.0, 0.50, 1.0],
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.55),
-                  blurRadius: 32,
-                  offset: const Offset(0, -8),
-                ),
-              ],
-            ),
-            child: child,
-          ),
-        ),
+        child: sheetBody,
       ),
     );
   }
@@ -1033,8 +1039,10 @@ class _LiquidGlassRimPainter extends CustomPainter {
       oldDelegate.accentTint != accentTint;
 }
 
-/// Full-Bleed Ambient Backdrop Engine (90/120Hz Optimized)
-class LiquidBackgroundWidget extends StatefulWidget {
+/// Full-Bleed Ambient Backdrop Engine (Zero-Idle-GPU 90/120Hz Optimized)
+/// Rasterizes ambient aurora gradients ONCE per color change inside isolated
+/// RepaintBoundaries — 0% background ticker cost while scrolling or idle!
+class LiquidBackgroundWidget extends StatelessWidget {
   final Color primaryColor;
   final Color secondaryColor;
   final Color baseColor;
@@ -1053,50 +1061,6 @@ class LiquidBackgroundWidget extends StatefulWidget {
   });
 
   @override
-  State<LiquidBackgroundWidget> createState() => _LiquidBackgroundWidgetState();
-}
-
-class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  late final AnimationController _controller;
-  bool _appResumed = true;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 26),
-    )..repeat();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _appResumed = state == AppLifecycleState.resumed;
-    _syncTickerState();
-  }
-
-  void _syncTickerState({bool? isStaticOverride}) {
-    if (!mounted) return;
-    final t = context.read<ThemeProvider>();
-    final isStatic = isStaticOverride ?? (t.isNeoBrutalism || t.isClassicIpod);
-    final shouldAnimate = _appResumed && !isStatic;
-    if (shouldAnimate && !_controller.isAnimating) {
-      _controller.repeat();
-    } else if (!shouldAnimate && _controller.isAnimating) {
-      _controller.stop();
-    }
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final isBrutal =
         context.select<ThemeProvider, bool>((t) => t.isNeoBrutalism);
@@ -1106,23 +1070,14 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
         context.select<ThemeProvider, bool>((t) => t.isLightCanvas);
     final isOled =
         context.select<ThemeProvider, bool>((t) => t.oledPureBlack);
-    final blurMult =
-        context.select<ThemeProvider, double>((t) => t.blurIntensity);
-    final animSpeed = context
-        .select<ThemeProvider, double>((t) => t.animationSpeedMultiplier);
 
-    _syncTickerState(isStaticOverride: isBrutal || isIpod);
-
-    final effectiveIntensity =
-        (widget.intensity * (0.64 + 0.42 * blurMult)).clamp(0.20, 0.72);
+    final effectiveIntensity = intensity.clamp(0.20, 0.68);
     final double artBackdropOpacity = isOled
-        ? (effectiveIntensity * 0.30).clamp(0.0, 0.22)
-        : (effectiveIntensity * 0.72).clamp(0.0, 0.62);
+        ? (effectiveIntensity * 0.24).clamp(0.0, 0.18)
+        : (effectiveIntensity * 0.68).clamp(0.0, 0.56);
     final double orbIntensity = isOled
-        ? (effectiveIntensity * 0.34).clamp(0.06, 0.24)
-        : (effectiveIntensity * 0.76).clamp(0.14, 0.54);
-    final blurSigma = (44.0 * blurMult).clamp(20.0, 54.0);
-    final speedFactor = (1.0 / animSpeed).clamp(0.55, 1.45);
+        ? (effectiveIntensity * 0.26).clamp(0.04, 0.18)
+        : (effectiveIntensity * 0.70).clamp(0.14, 0.48);
 
     if (isIpod) {
       return Stack(
@@ -1147,7 +1102,7 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
               ),
             ),
           ),
-          widget.child,
+          child,
         ],
       );
     }
@@ -1159,42 +1114,45 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
           RepaintBoundary(
             child: CustomPaint(
               painter: _NeoBrutalistBackdropPainter(
-                baseColor: widget.baseColor,
-                accentColor: widget.primaryColor,
+                baseColor: baseColor,
+                accentColor: primaryColor,
                 isLightCanvas: isLight,
               ),
             ),
           ),
-          widget.child,
+          child,
         ],
       );
     }
 
+    final targetPrimary = primaryColor.withOpacity(orbIntensity);
+    final targetSecondary = secondaryColor.withOpacity(orbIntensity * 0.85);
+
     return Stack(
       fit: StackFit.expand,
       children: [
-        // Static backdrop & expensive sigma Gaussian blur cached ONCE per track in its own RepaintBoundary!
+        // Static backdrop & lightweight Gaussian bokeh cached ONCE per track
         RepaintBoundary(
           child: Stack(
             fit: StackFit.expand,
             children: [
-              ColoredBox(color: widget.baseColor),
-              if (widget.imageUrl != null && widget.imageUrl!.isNotEmpty)
+              ColoredBox(color: baseColor),
+              if (imageUrl != null && imageUrl!.isNotEmpty)
                 Opacity(
                   opacity: artBackdropOpacity,
                   child: ImageFiltered(
                     imageFilter: ImageFilter.blur(
-                      sigmaX: blurSigma,
-                      sigmaY: blurSigma,
+                      sigmaX: 16.0,
+                      sigmaY: 16.0,
                       tileMode: TileMode.decal,
                     ),
                     child: Transform.scale(
-                      scale: 1.22,
+                      scale: 1.18,
                       child: CachedNetworkImage(
-                        imageUrl: widget.imageUrl!,
-                        memCacheWidth: 96,
+                        imageUrl: imageUrl!,
+                        memCacheWidth: 72,
                         fit: BoxFit.cover,
-                        fadeInDuration: const Duration(milliseconds: 260),
+                        fadeInDuration: const Duration(milliseconds: 220),
                         errorWidget: (_, __, ___) => const SizedBox.shrink(),
                       ),
                     ),
@@ -1203,60 +1161,51 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
             ],
           ),
         ),
-        // Lightweight breathing aurora orbs isolated in their own RepaintBoundary (never re-blurs artwork!)
+        // Static aurora mesh that smoothly crossfades ONLY when track/theme color changes
         IgnorePointer(
           child: RepaintBoundary(
-            child: AnimatedBuilder(
-              animation: _controller,
-              builder: (context, _) {
-                final t = _controller.value * 2 * math.pi * speedFactor;
+            child: TweenAnimationBuilder<Color?>(
+              tween: ColorTween(end: targetPrimary),
+              duration: const Duration(milliseconds: 520),
+              curve: Curves.easeOutCubic,
+              builder: (_, animatedPrimary, __) {
                 return CustomPaint(
-                  isComplex: true,
                   painter: _LiquidOrbsPainter(
-                    phase: t,
-                    primaryColor: widget.primaryColor.withOpacity(orbIntensity),
-                    secondaryColor:
-                        widget.secondaryColor.withOpacity(orbIntensity * 0.85),
+                    phase: 0.72,
+                    primaryColor: animatedPrimary ?? targetPrimary,
+                    secondaryColor: targetSecondary,
                   ),
                 );
               },
             ),
           ),
         ),
-        // Static vertical contrast vignette + matte micro-grain cached once
+        // Static vertical contrast vignette cached once
         IgnorePointer(
           child: RepaintBoundary(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: isOled
-                          ? [
-                              widget.baseColor.withOpacity(0.56),
-                              widget.baseColor.withOpacity(0.78),
-                              widget.baseColor.withOpacity(0.95),
-                            ]
-                          : [
-                              widget.baseColor.withOpacity(0.30),
-                              widget.baseColor.withOpacity(0.54),
-                              widget.baseColor.withOpacity(0.84),
-                            ],
-                      stops: const [0.0, 0.50, 1.0],
-                    ),
-                  ),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: isOled
+                      ? [
+                          baseColor.withOpacity(0.58),
+                          baseColor.withOpacity(0.80),
+                          baseColor.withOpacity(0.96),
+                        ]
+                      : [
+                          baseColor.withOpacity(0.30),
+                          baseColor.withOpacity(0.54),
+                          baseColor.withOpacity(0.84),
+                        ],
+                  stops: const [0.0, 0.50, 1.0],
                 ),
-                const CustomPaint(
-                  painter: _MicroGrainPainter(),
-                ),
-              ],
+              ),
             ),
           ),
         ),
-        widget.child,
+        child,
       ],
     );
   }
@@ -1316,7 +1265,7 @@ class _LiquidOrbsPainter extends CustomPainter {
   final Color primaryColor;
   final Color secondaryColor;
 
-  _LiquidOrbsPainter({
+  const _LiquidOrbsPainter({
     required this.phase,
     required this.primaryColor,
     required this.secondaryColor,
@@ -1340,13 +1289,9 @@ class _LiquidOrbsPainter extends CustomPainter {
       h * (0.72 + 0.12 * math.cos(phase * 0.9)),
     );
 
-    final breathe1 = 0.92 + 0.08 * math.sin(phase * 1.45);
-    final breathe2 = 0.91 + 0.09 * math.cos(phase * 1.15 + 0.8);
-    final breathe3 = 0.93 + 0.07 * math.sin(phase * 1.30 + 2.1);
-
-    final r1 = w * 0.76 * breathe1;
-    final r2 = w * 0.70 * breathe2;
-    final r3 = w * 0.64 * breathe3;
+    final r1 = w * 0.74;
+    final r2 = w * 0.68;
+    final r3 = w * 0.62;
 
     final paint1 = Paint()
       ..shader = RadialGradient(
@@ -1376,44 +1321,4 @@ class _LiquidOrbsPainter extends CustomPainter {
       oldDelegate.phase != phase ||
       oldDelegate.primaryColor != primaryColor ||
       oldDelegate.secondaryColor != secondaryColor;
-}
-
-/// Ultra-lightweight deterministic matte film-grain texture (~2.4% opacity).
-/// Wrapped in its own static RepaintBoundary so it rasterizes once per layout.
-class _MicroGrainPainter extends CustomPainter {
-  const _MicroGrainPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (size.isEmpty) return;
-    final lightPts = <Offset>[];
-    final darkPts = <Offset>[];
-    int seed = 0x5A17F3B1;
-    const total = 1050;
-    for (int i = 0; i < total; i++) {
-      seed = (seed * 1664525 + 1013904223) & 0x7FFFFFFF;
-      final fx = (seed % 10000) / 10000.0;
-      seed = (seed * 1664525 + 1013904223) & 0x7FFFFFFF;
-      final fy = (seed % 10000) / 10000.0;
-      final pt = Offset(fx * size.width, fy * size.height);
-      if ((i & 1) == 0) {
-        lightPts.add(pt);
-      } else {
-        darkPts.add(pt);
-      }
-    }
-    final lightPaint = Paint()
-      ..color = Colors.white.withOpacity(0.026)
-      ..strokeWidth = 1.1
-      ..strokeCap = StrokeCap.square;
-    final darkPaint = Paint()
-      ..color = Colors.black.withOpacity(0.024)
-      ..strokeWidth = 1.1
-      ..strokeCap = StrokeCap.square;
-    canvas.drawPoints(PointMode.points, lightPts, lightPaint);
-    canvas.drawPoints(PointMode.points, darkPts, darkPaint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _MicroGrainPainter oldDelegate) => false;
 }

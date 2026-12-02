@@ -35,9 +35,9 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
       player.selectedEqPresetName,
     );
     final effectiveAccent =
-        theme.isClassicIpod ? const Color(0xFF2563EB) : accent;
+        theme.isClassicIpod ? theme.ipodAccent : accent;
     final effectiveSecondary =
-        theme.isClassicIpod ? const Color(0xFF0EA5E9) : secondary;
+        theme.isClassicIpod ? const Color(0xFF38BDF8) : secondary;
     final bool dspBound = player.dspStatus['sessionBound'] == true;
     final bool hasCustomChanges = player.bandLevels.any((v) => v != 0) ||
         player.bassBoostStrength > 0 ||

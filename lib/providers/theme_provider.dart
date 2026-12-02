@@ -98,9 +98,9 @@ class ThemeProvider extends ChangeNotifier {
   bool _dynamicFullAccentEnabled = true;
 
   // Appearance & UI Control Settings
-  double _animationSpeedMultiplier = 0.88; // Snappy 90/120Hz feel
-  String _playerSpacingMode = 'balanced'; // 'compact' | 'balanced' | 'spacious'
-  double _blurIntensity = 0.80; // 0.40 = Ringan, 0.80 = Seimbang, 1.0 = Ultra
+  // Snappy 90/120Hz timing, balanced player proportions & lightweight glass blur
+  // are tuned automatically under the hood (no redundant clutter knobs in UI).
+  static const double _fixedAnimSpeed = 0.88;
   String _playerCoverStyle = 'artwork'; // 'artwork' | 'vinyl'
   bool _lyricsCenterAligned = false; // false = Rata Kiri, true = Rata Tengah
   double _lyricsFontScale = 1.0; // 0.90 = Kecil, 1.0 = Normal, 1.14 = Besar
@@ -116,48 +116,35 @@ class ThemeProvider extends ChangeNotifier {
   bool get isSaweriaTheme => isNeoBrutalism; // Compatibility alias
   bool get isLightCanvas => (isNeoBrutalism || isClassicIpod) && !_oledPureBlack;
 
+  /// Crisp legible iPod blue token: royal blue on silver chassis, luminous sky blue on dark obsidian.
+  Color get ipodAccent =>
+      isLightCanvas ? const Color(0xFF2563EB) : const Color(0xFF60A5FA);
+
   String get selectedPresetId => _selectedPresetId;
   bool get oledPureBlack => _oledPureBlack;
   bool get dynamicAlbumColorEnabled => _dynamicAlbumColorEnabled;
   bool get dynamicFullAccentEnabled => _dynamicFullAccentEnabled;
 
-  double get animationSpeedMultiplier => _animationSpeedMultiplier;
-  String get playerSpacingMode => _playerSpacingMode;
-  double get blurIntensity => _blurIntensity;
+  double get animationSpeedMultiplier => _fixedAnimSpeed;
+  String get playerSpacingMode => 'balanced';
+  double get blurIntensity => 0.60;
   String get playerCoverStyle => _playerCoverStyle;
   bool get lyricsCenterAligned => _lyricsCenterAligned;
   double get lyricsFontScale => _lyricsFontScale;
 
   Duration animDuration(int baseMs) {
-    final scaled = (baseMs * _animationSpeedMultiplier).round().clamp(60, 850);
+    final scaled = (baseMs * _fixedAnimSpeed).round().clamp(60, 600);
     return Duration(milliseconds: scaled);
   }
 
-  double get glassBlurSigma => (isNeoBrutalism || isClassicIpod)
-      ? 0.0
-      : (24.0 * _blurIntensity).clamp(10.0, 30.0);
+  /// Lightweight crisp frosted glass sigma (0 on Neo-Brutalism, Classic iPod & OLED pure black).
+  double get glassBlurSigma =>
+      (isNeoBrutalism || isClassicIpod || _oledPureBlack) ? 0.0 : 12.0;
 
-  double get playerSpacingFactor {
-    switch (_playerSpacingMode) {
-      case 'compact':
-        return 0.78;
-      case 'spacious':
-        return 1.24;
-      default:
-        return 1.0;
-    }
-  }
+  double get playerSpacingFactor => 1.0;
 
-  EdgeInsets get playerHorizontalPadding {
-    switch (_playerSpacingMode) {
-      case 'compact':
-        return const EdgeInsets.fromLTRB(18, 4, 18, 8);
-      case 'spacious':
-        return const EdgeInsets.fromLTRB(22, 8, 22, 12);
-      default:
-        return const EdgeInsets.fromLTRB(20, 6, 20, 10);
-    }
-  }
+  EdgeInsets get playerHorizontalPadding =>
+      const EdgeInsets.fromLTRB(20, 6, 20, 10);
 
   ZunifyAccentPreset get activePreset => accentPresets.firstWhere(
         (p) => p.id == _selectedPresetId,
@@ -294,11 +281,6 @@ class ThemeProvider extends ChangeNotifier {
     _dynamicAlbumColorEnabled = prefs.getBool('dynamic_album_color') ?? true;
     _dynamicFullAccentEnabled =
         prefs.getBool('dynamic_full_accent_v2') ?? true;
-    _animationSpeedMultiplier =
-        prefs.getDouble('anim_speed_mult_v2') ?? 0.88;
-    _playerSpacingMode =
-        prefs.getString('player_spacing_mode_v2') ?? 'balanced';
-    _blurIntensity = prefs.getDouble('blur_intensity_v2') ?? 0.80;
     _playerCoverStyle =
         prefs.getString('player_cover_style_v2') ?? 'artwork';
     _lyricsCenterAligned =
@@ -367,27 +349,6 @@ class ThemeProvider extends ChangeNotifier {
     if (value) {
       await prefs.setBool('dynamic_album_color', true);
     }
-  }
-
-  Future<void> setAnimationSpeedMultiplier(double value) async {
-    _animationSpeedMultiplier = value.clamp(0.5, 2.0);
-    notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble('anim_speed_mult_v2', _animationSpeedMultiplier);
-  }
-
-  Future<void> setPlayerSpacingMode(String mode) async {
-    _playerSpacingMode = mode;
-    notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('player_spacing_mode_v2', mode);
-  }
-
-  Future<void> setBlurIntensity(double value) async {
-    _blurIntensity = value.clamp(0.25, 1.0);
-    notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble('blur_intensity_v2', _blurIntensity);
   }
 
   Future<void> setPlayerCoverStyle(String style) async {

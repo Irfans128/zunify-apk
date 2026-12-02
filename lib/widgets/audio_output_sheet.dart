@@ -89,7 +89,7 @@ class _AudioOutputSheetState extends State<_AudioOutputSheet> {
     final isBrutal = theme.isNeoBrutalism;
     final isIpod = theme.isClassicIpod;
     final accent = isIpod
-        ? const Color(0xFF2563EB)
+        ? theme.ipodAccent
         : (theme.isLightCanvas ? theme.accentText : theme.accentColor);
     final onAccent = accent.computeLuminance() > 0.45
         ? const Color(0xFF111111)
@@ -122,21 +122,28 @@ class _AudioOutputSheetState extends State<_AudioOutputSheet> {
         );
       }
       if (isIpod) {
+        final isLightIpod = theme.isLightCanvas;
         return Container(
           padding: padding,
           decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: highlighted
-                  ? [const Color(0xFFEBF3FF), const Color(0xFFDCE8FC)]
-                  : [const Color(0xFFF8FAFC), const Color(0xFFEAEFF4)],
+              colors: isLightIpod
+                  ? (highlighted
+                      ? const [Color(0xFFEBF3FF), Color(0xFFDCE8FC)]
+                      : const [Color(0xFFF8FAFC), Color(0xFFEAEFF4)])
+                  : (highlighted
+                      ? const [Color(0xFF1A2438), Color(0xFF131B2B)]
+                      : const [Color(0xFF1B1F2A), Color(0xFF13161F)]),
             ),
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: highlighted
-                  ? const Color(0xFF2563EB).withOpacity(0.45)
-                  : const Color(0xFFC4CCD6),
+                  ? theme.ipodAccent.withOpacity(0.48)
+                  : (isLightIpod
+                      ? const Color(0xFFC4CCD6)
+                      : theme.ipodWheelBorder),
               width: 1.0,
             ),
           ),
@@ -164,7 +171,7 @@ class _AudioOutputSheetState extends State<_AudioOutputSheet> {
               final vol = (_draggingVolume ?? outState.volume).clamp(0.0, 1.0);
               final activeIcon = audioOutputCategoryIcon(outState.activeCategory);
               final liveGreen = isIpod
-                  ? const Color(0xFF2563EB)
+                  ? theme.ipodAccent
                   : const Color(0xFF22C55E);
 
               return SingleChildScrollView(

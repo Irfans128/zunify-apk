@@ -157,20 +157,20 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         secondaryColor: theme.secondaryAccentColor,
         baseColor: theme.scaffoldBgColor,
         imageUrl: currentArtUrl,
-        intensity: (0.46 * theme.blurIntensity).clamp(0.20, 0.60),
+        intensity: 0.44,
         child: Stack(
           children: [
             RepaintBoundary(
               child: TweenAnimationBuilder<double>(
                 key: ValueKey<int>(_selectedIndex),
                 tween: Tween<double>(begin: 0.0, end: 1.0),
-                duration: theme.animDuration(240),
-                curve: Curves.easeOutQuart,
+                duration: theme.animDuration(180),
+                curve: Curves.easeOutCubic,
                 builder: (context, t, child) {
                   return Opacity(
-                    opacity: (0.72 + 0.28 * t).clamp(0.0, 1.0),
+                    opacity: (0.78 + 0.22 * t).clamp(0.0, 1.0),
                     child: Transform.translate(
-                      offset: Offset(0, (1.0 - t) * 7.0),
+                      offset: Offset(0, (1.0 - t) * 5.0),
                       child: child,
                     ),
                   );

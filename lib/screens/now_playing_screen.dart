@@ -1998,26 +1998,33 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
               );
             }
             if (isIpod) {
+              final isLightIpod = liveTheme.isLightCanvas;
               return Container(
                 padding: padding,
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    colors: highlighted
-                        ? [const Color(0xFFEBF3FF), const Color(0xFFDCE8FC)]
-                        : [const Color(0xFFF8FAFC), const Color(0xFFEAEFF4)],
+                    colors: isLightIpod
+                        ? (highlighted
+                            ? const [Color(0xFFEBF3FF), Color(0xFFDCE8FC)]
+                            : const [Color(0xFFF8FAFC), Color(0xFFEAEFF4)])
+                        : (highlighted
+                            ? const [Color(0xFF1A2438), Color(0xFF131B2B)]
+                            : const [Color(0xFF1B1F2A), Color(0xFF13161F)]),
                   ),
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(
                     color: highlighted
-                        ? const Color(0xFF2563EB).withOpacity(0.45)
-                        : const Color(0xFFC4CCD6),
+                        ? liveTheme.ipodAccent.withOpacity(0.48)
+                        : (isLightIpod
+                            ? const Color(0xFFC4CCD6)
+                            : liveTheme.ipodWheelBorder),
                     width: 1.0,
                   ),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withOpacity(0.045),
+                      color: Colors.black.withOpacity(isLightIpod ? 0.045 : 0.24),
                       blurRadius: 6,
                       offset: const Offset(0, 2),
                     ),
@@ -3139,7 +3146,8 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                   );
 
                             // CRITICAL: Active scale is 1.00 (NEVER > 1.0!) so text NEVER clips past screen edges!
-                            Widget lyricContentWidget = Align(
+                            // Lightweight typography depth via scale + opacity (avoids ~50 stacked GPU blur saveLayers)
+                            final Widget lyricContentWidget = Align(
                               alignment: scaleAnchor,
                               child: ConstrainedBox(
                                 constraints: BoxConstraints(maxWidth: maxLineWidth),
@@ -3148,23 +3156,12 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                       ? 1.00
                                       : (distance == 1 ? 0.94 : 0.90),
                                   alignment: scaleAnchor,
-                                  duration: theme.animDuration(260),
+                                  duration: theme.animDuration(240),
                                   curve: Curves.easeOutCubic,
                                   child: lineBody,
                                 ),
                               ),
                             );
-
-                            // Gentle Apple Music depth blur ONLY on far inactive lines
-                            if (!isActive && distance >= 2) {
-                              lyricContentWidget = ImageFiltered(
-                                imageFilter: ui.ImageFilter.blur(
-                                  sigmaX: distance >= 3 ? 2.1 : 1.15,
-                                  sigmaY: distance >= 3 ? 2.1 : 1.15,
-                                ),
-                                child: lyricContentWidget,
-                              );
-                            }
 
                             final itemKey = _lyricItemKeys.putIfAbsent(
                               index,

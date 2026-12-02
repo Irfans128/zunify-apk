@@ -696,7 +696,9 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                     color: isBrutal
                         ? theme.cardBgColor
                         : (isIpod
-                            ? const Color(0xFFF3F6FA)
+                            ? (theme.isLightCanvas
+                                ? const Color(0xFFF3F6FA)
+                                : theme.cardBgColor)
                             : Colors.white.withOpacity(0.085)),
                     borderRadius: BorderRadius.circular(
                       isBrutal ? 12 : (isIpod ? 13 : 16),
@@ -705,7 +707,7 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                       color: isBrutal
                           ? theme.brutalBorderColor
                           : (isIpod
-                              ? const Color(0xFFC2CBD6)
+                              ? theme.ipodWheelBorder
                               : Colors.white.withOpacity(0.16)),
                       width: isBrutal ? 1.8 : 1.0,
                     ),
@@ -1225,7 +1227,9 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                         : (isBrutal
                             ? theme.cardBgColor
                             : (isIpod
-                                ? const Color(0xFFF5F8FB)
+                                ? (theme.isLightCanvas
+                                    ? const Color(0xFFF5F8FB)
+                                    : theme.cardBgColor)
                                 : Colors.white.withOpacity(0.055))),
                     borderRadius: BorderRadius.circular(isBrutal ? 12 : 14),
                     border: Border.all(

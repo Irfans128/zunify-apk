@@ -103,8 +103,11 @@ class ZunifySongTile extends StatelessWidget {
       );
     }
 
+    final Color onIpodActive = accent.computeLuminance() > 0.45
+        ? const Color(0xFF111111)
+        : Colors.white;
     final Color titleColor = isIpod
-        ? (isCurrent ? Colors.white : theme.textPrimary)
+        ? (isCurrent ? onIpodActive : theme.textPrimary)
         : (isBrutal
             ? (isCurrent ? const Color(0xFF111111) : theme.textPrimary)
             : (isCurrent ? accent : theme.textPrimary));
@@ -113,6 +116,7 @@ class ZunifySongTile extends StatelessWidget {
       child: IosSpringButton(
         scaleDown: 0.97,
         borderRadius: isBrutal ? 13 : (isIpod ? 10 : 14),
+        enableBloom: false,
         onTap: onTapOverride ??
             () => context.read<PlayerProvider>().playSong(
                   song,
@@ -143,7 +147,7 @@ class ZunifySongTile extends StatelessWidget {
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: isIpod && isCurrent
-                          ? Colors.white
+                          ? onIpodActive
                           : (isCurrent
                               ? theme.accentText
                               : (rank! <= 3
@@ -194,7 +198,7 @@ class ZunifySongTile extends StatelessWidget {
                           MiniAudioSpectrumBars(
                             isPlaying: isPlayingCurrent,
                             color: isIpod
-                                ? Colors.white
+                                ? onIpodActive
                                 : (isBrutal
                                     ? const Color(0xFF111111)
                                     : accent),
@@ -225,7 +229,9 @@ class ZunifySongTile extends StatelessWidget {
                         if (isDownloaded) ...[
                           Icon(
                             Icons.download_done_rounded,
-                            color: theme.accentText,
+                            color: isIpod && isCurrent
+                                ? onIpodActive
+                                : theme.accentText,
                             size: 13.5,
                           ),
                           const SizedBox(width: 4),
@@ -236,7 +242,9 @@ class ZunifySongTile extends StatelessWidget {
                             child: CircularProgressIndicator(
                               value: downloadProgress,
                               strokeWidth: 1.8,
-                              color: theme.accentText,
+                              color: isIpod && isCurrent
+                                  ? onIpodActive
+                                  : theme.accentText,
                             ),
                           ),
                           const SizedBox(width: 5),
@@ -244,9 +252,11 @@ class ZunifySongTile extends StatelessWidget {
                         if (isFav) ...[
                           Icon(
                             Icons.favorite_rounded,
-                            color: isBrutal
-                                ? const Color(0xFFE11D48)
-                                : accent,
+                            color: isIpod && isCurrent
+                                ? onIpodActive
+                                : (isBrutal
+                                    ? const Color(0xFFE11D48)
+                                    : accent),
                             size: 12.5,
                           ),
                           const SizedBox(width: 4),
@@ -259,9 +269,11 @@ class ZunifySongTile extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: isBrutal && isCurrent
-                                  ? const Color(0xFF27272A)
-                                  : theme.textMuted,
+                              color: isIpod && isCurrent
+                                  ? onIpodActive.withOpacity(0.80)
+                                  : (isBrutal && isCurrent
+                                      ? const Color(0xFF27272A)
+                                      : theme.textMuted),
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
                             ),
@@ -278,9 +290,11 @@ class ZunifySongTile extends StatelessWidget {
                 splashRadius: 20,
                 icon: Icon(
                   Icons.more_vert_rounded,
-                  color: isBrutal && isCurrent
-                      ? const Color(0xFF111111)
-                      : theme.textMuted,
+                  color: isIpod && isCurrent
+                      ? onIpodActive
+                      : (isBrutal && isCurrent
+                          ? const Color(0xFF111111)
+                          : theme.textMuted),
                   size: 20,
                 ),
                 onPressed: () => showSongActionSheet(

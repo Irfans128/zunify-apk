@@ -1136,13 +1136,13 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
               const SizedBox(height: 14),
 
-              // Unified Capsule Search Bar (True Optical Liquid Glass on Liquid Glass theme!)
+              // Unified Capsule Search Bar (Lightweight crisp glass, zero scroll jank)
               LiquidGlassBox(
                 borderRadius: isBrutal ? 14 : 24,
                 height: 48,
-                tintOpacity: isBrutal ? 0.0 : (theme.isLightCanvas ? 0.06 : 0.11),
-                rimIntensity: 0.46,
-                enableBlur: !isBrutal && !theme.isLightCanvas,
+                tintOpacity: isBrutal ? 0.0 : (theme.isLightCanvas ? 0.06 : 0.12),
+                rimIntensity: 0.42,
+                enableBlur: false,
                 child: Row(
                   children: [
                     const SizedBox(width: 15),
@@ -1152,7 +1152,7 @@ class _SearchScreenState extends State<SearchScreen> {
                           : Icons.search_rounded,
                       color: _lyricSearchMode
                           ? (theme.isClassicIpod
-                              ? const Color(0xFF2563EB)
+                              ? theme.ipodAccent
                               : theme.accentText)
                           : theme.textMuted,
                       size: 20,
@@ -1582,15 +1582,15 @@ class _SearchScreenState extends State<SearchScreen> {
                 ),
                 decoration: BoxDecoration(
                   color: (theme.isClassicIpod
-                          ? const Color(0xFF2563EB)
+                          ? theme.ipodAccent
                           : accent)
-                      .withOpacity(0.12),
+                      .withOpacity(0.14),
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
                     color: (theme.isClassicIpod
-                            ? const Color(0xFF2563EB)
+                            ? theme.ipodAccent
                             : accent)
-                        .withOpacity(0.32),
+                        .withOpacity(0.36),
                     width: 0.8,
                   ),
                 ),
@@ -1601,7 +1601,7 @@ class _SearchScreenState extends State<SearchScreen> {
                       Icons.format_quote_rounded,
                       size: 13,
                       color: theme.isClassicIpod
-                          ? const Color(0xFF2563EB)
+                          ? theme.ipodAccent
                           : theme.accentText,
                     ),
                     const SizedBox(width: 5),
@@ -1775,17 +1775,17 @@ class _SearchScreenState extends State<SearchScreen> {
                   ),
                   decoration: BoxDecoration(
                     color: (theme.isClassicIpod
-                            ? const Color(0xFF2563EB)
+                            ? theme.ipodAccent
                             : accent)
-                        .withOpacity(isBrutal ? 0.16 : 0.12),
+                        .withOpacity(isBrutal ? 0.16 : 0.14),
                     borderRadius: BorderRadius.circular(99),
                     border: Border.all(
                       color: isBrutal
                           ? theme.brutalBorderColor
                           : (theme.isClassicIpod
-                                  ? const Color(0xFF2563EB)
+                                  ? theme.ipodAccent
                                   : accent)
-                              .withOpacity(0.32),
+                              .withOpacity(0.36),
                       width: isBrutal ? 1.3 : 0.8,
                     ),
                   ),
@@ -1793,7 +1793,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     'Hapus Semua',
                     style: TextStyle(
                       color: theme.isClassicIpod
-                          ? const Color(0xFF2563EB)
+                          ? theme.ipodAccent
                           : theme.accentText,
                       fontSize: 11.2,
                       fontWeight: FontWeight.w800,
@@ -1807,7 +1807,7 @@ class _SearchScreenState extends State<SearchScreen> {
           Builder(
             builder: (_) {
               final isIpod = theme.isClassicIpod;
-              final chipAccent = isIpod ? const Color(0xFF2563EB) : accent;
+              final chipAccent = isIpod ? theme.ipodAccent : accent;
               final visibleCount = _expandAllHistory
                   ? _searchHistory.length
                   : math.min(8, _searchHistory.length);
@@ -1899,16 +1899,21 @@ class _SearchScreenState extends State<SearchScreen> {
                 }
 
                 if (isIpod) {
+                  final isLightIpod = theme.isLightCanvas;
                   return Container(
                     decoration: BoxDecoration(
-                      gradient: const LinearGradient(
+                      gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        colors: [Color(0xFFF8FAFC), Color(0xFFE9EEF4)],
+                        colors: isLightIpod
+                            ? const [Color(0xFFF8FAFC), Color(0xFFE9EEF4)]
+                            : const [Color(0xFF1D212C), Color(0xFF141821)],
                       ),
                       borderRadius: BorderRadius.circular(99),
                       border: Border.all(
-                        color: const Color(0xFFC4CCD6),
+                        color: isLightIpod
+                            ? const Color(0xFFC4CCD6)
+                            : theme.ipodWheelBorder,
                         width: 0.95,
                       ),
                     ),
@@ -2112,8 +2117,13 @@ class _SearchScreenState extends State<SearchScreen> {
             }
 
             if (isIpod) {
+              final isLightIpod = theme.isLightCanvas;
+              final ipodIconTint = isLightIpod
+                  ? cardColor
+                  : Color.lerp(cardColor, Colors.white, 0.28)!;
               return IosSpringButton(
                 borderRadius: 14,
+                enableBloom: false,
                 onTap: () {
                   final q = item['query'] as String;
                   _searchController.text = item['title'] as String;
@@ -2121,19 +2131,23 @@ class _SearchScreenState extends State<SearchScreen> {
                 },
                 child: Container(
                   decoration: BoxDecoration(
-                    gradient: const LinearGradient(
+                    gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      colors: [Color(0xFFF7F9FB), Color(0xFFE7ECF1)],
+                      colors: isLightIpod
+                          ? const [Color(0xFFF7F9FB), Color(0xFFE7ECF1)]
+                          : const [Color(0xFF1B1F2A), Color(0xFF13161F)],
                     ),
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
-                      color: const Color(0xFFC4CCD6),
+                      color: isLightIpod
+                          ? const Color(0xFFC4CCD6)
+                          : theme.ipodWheelBorder,
                       width: 1.0,
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withOpacity(0.05),
+                        color: Colors.black.withOpacity(isLightIpod ? 0.05 : 0.24),
                         blurRadius: 6,
                         offset: const Offset(0, 2),
                       ),
@@ -2149,16 +2163,18 @@ class _SearchScreenState extends State<SearchScreen> {
                         width: 36,
                         height: 36,
                         decoration: BoxDecoration(
-                          color: cardColor.withOpacity(0.14),
+                          color: cardColor.withOpacity(isLightIpod ? 0.14 : 0.20),
                           borderRadius: BorderRadius.circular(10),
                           border: Border.all(
-                            color: cardColor.withOpacity(0.28),
+                            color: ipodIconTint.withOpacity(
+                              isLightIpod ? 0.28 : 0.36,
+                            ),
                             width: 0.9,
                           ),
                         ),
                         child: Icon(
                           iconData,
-                          color: cardColor,
+                          color: ipodIconTint,
                           size: 18,
                         ),
                       ),

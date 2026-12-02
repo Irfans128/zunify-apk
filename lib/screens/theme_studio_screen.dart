@@ -6,15 +6,16 @@ import '../providers/theme_provider.dart';
 import '../widgets/liquid_background_widget.dart';
 
 /// Dedicated Full-Screen "Studio Tema" for Zunify v3.0.0.
-/// Displays 3 full-width visual theme showcases (zero horizontal cut-off)
-/// plus Dark/OLED switch and Accent color customization.
+/// Displays 3 full-width live-preview theme showcases (adapting to Dark/Light)
+/// plus a single direct Dark/OLED preview toggle — zero duplicate color clutter.
 class ThemeStudioScreen extends StatelessWidget {
   const ThemeStudioScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
     final theme = context.watch<ThemeProvider>();
-    final accent = theme.accentColor;
+    final isDarkMode = theme.oledPureBlack;
+    final uiAccent = theme.isClassicIpod ? theme.ipodAccent : theme.accentColor;
 
     return Scaffold(
       backgroundColor: theme.scaffoldBgColor,
@@ -22,7 +23,7 @@ class ThemeStudioScreen extends StatelessWidget {
         primaryColor: theme.playerAmbientColor,
         secondaryColor: theme.secondaryAccentColor,
         baseColor: theme.scaffoldBgColor,
-        intensity: 0.36,
+        intensity: 0.34,
         child: SafeArea(
           child: Column(
             children: [
@@ -43,7 +44,7 @@ class ThemeStudioScreen extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Studio Tema',
+                            'Pratinjau Tema',
                             style: GoogleFonts.plusJakartaSans(
                               color: theme.textPrimary,
                               fontSize: 21,
@@ -52,7 +53,7 @@ class ThemeStudioScreen extends StatelessWidget {
                             ),
                           ),
                           Text(
-                            'Pilih identitas visual Zunify v3.0',
+                            'Pilih tampilan visual utama Zunify',
                             style: TextStyle(
                               color: theme.textSecondary,
                               fontSize: 12,
@@ -76,20 +77,22 @@ class ThemeStudioScreen extends StatelessWidget {
                       selected: !theme.isNeoBrutalism && !theme.isClassicIpod,
                       title: 'Liquid Glass',
                       subtitle:
-                          'Kaca transparan sinematik, gradasi warna sampul & lirik blur lembut ala Apple Music.',
+                          'Kaca transparan elegan, gradasi warna sampul lembut & lirik bersih ala Apple Music.',
                       badge: 'SINEMATIK',
                       accentColor: const Color(0xFF38BDF8),
-                      cardBgGradient: const LinearGradient(
+                      cardBgGradient: LinearGradient(
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
-                        colors: [Color(0xFF131C34), Color(0xFF0A0E1A)],
+                        colors: isDarkMode
+                            ? const [Color(0xFF0A0D14), Color(0xFF000000)]
+                            : const [Color(0xFF131C34), Color(0xFF0A0E1A)],
                       ),
                       textColor: Colors.white,
                       subColor: Colors.white70,
                       borderColor: !theme.isNeoBrutalism && !theme.isClassicIpod
                           ? const Color(0xFF38BDF8)
                           : Colors.white24,
-                      mockup: _liquidGlassMiniMockup(),
+                      mockup: _liquidGlassMiniMockup(isDarkMode),
                       onTap: () {
                         HapticFeedback.mediumImpact();
                         theme.setUiThemeMode('liquid_glass');
@@ -102,19 +105,33 @@ class ThemeStudioScreen extends StatelessWidget {
                       selected: theme.isNeoBrutalism,
                       title: 'Neo-Brutalism',
                       subtitle:
-                          'Gaya editorial krem hangat dengan kontras tinggi, daftar lagu lega & tombol tegas.',
+                          'Gaya editorial kontras tinggi dengan garis tegas, daftar lagu lega & tombol responsif.',
                       badge: 'EDITORIAL',
                       accentColor: const Color(0xFFFAAE2B),
-                      cardBgGradient: const LinearGradient(
+                      cardBgGradient: LinearGradient(
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
-                        colors: [Color(0xFFFAF4E6), Color(0xFFF3E8D0)],
+                        colors: isDarkMode
+                            ? const [Color(0xFF1A1E28), Color(0xFF10131A)]
+                            : const [Color(0xFFFAF4E6), Color(0xFFF3E8D0)],
                       ),
-                      textColor: const Color(0xFF111111),
-                      subColor: const Color(0xFF3F3D38),
-                      borderColor: const Color(0xFF111111),
+                      textColor: isDarkMode
+                          ? const Color(0xFFF6F7FB)
+                          : const Color(0xFF111111),
+                      subColor: isDarkMode
+                          ? const Color(0xFFB4BAC9)
+                          : const Color(0xFF3F3D38),
+                      borderColor: isDarkMode
+                          ? const Color(0xFF3B4152)
+                          : const Color(0xFF111111),
                       hardShadow: true,
-                      mockup: _neoBrutalMiniMockup(),
+                      hardShadowColor: isDarkMode
+                          ? const Color(0xFF030406)
+                          : const Color(0xFF111111),
+                      badgeTextColor: isDarkMode
+                          ? const Color(0xFFFAAE2B)
+                          : const Color(0xFF111111),
+                      mockup: _neoBrutalMiniMockup(isDarkMode),
                       onTap: () {
                         HapticFeedback.mediumImpact();
                         theme.setUiThemeMode('neo_brutalism');
@@ -122,159 +139,85 @@ class ThemeStudioScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 14),
 
-                    // 3. CLASSIC IPOD FULL-WIDTH SHOWCASE
+                    // 3. CLASSIC IPOD FULL-WIDTH SHOWCASE (Clean RETRO badge — no "BARU")
                     _buildThemeShowcaseCard(
                       selected: theme.isClassicIpod,
                       title: 'Classic iPod',
                       subtitle:
-                          'Bodi metalik iPod Gen 6, layar Cover Flow 3D, Click Wheel putar & lirik putih gaya Brat.',
-                      badge: 'BARU • RETRO',
-                      accentColor: const Color(0xFF2563EB),
-                      cardBgGradient: const LinearGradient(
+                          'Bodi metalik iPod Gen 6, layar Cover Flow 3D, Click Wheel putar & tampilan lirik retro.',
+                      badge: 'RETRO',
+                      accentColor: isDarkMode
+                          ? const Color(0xFF60A5FA)
+                          : const Color(0xFF2563EB),
+                      cardBgGradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        colors: [Color(0xFFF4F6F9), Color(0xFFDDE2E8)],
+                        colors: isDarkMode
+                            ? const [Color(0xFF1D212B), Color(0xFF11131A)]
+                            : const [Color(0xFFF4F6F9), Color(0xFFDDE2E8)],
                       ),
-                      textColor: const Color(0xFF0F172A),
-                      subColor: const Color(0xFF475569),
+                      textColor: isDarkMode
+                          ? const Color(0xFFF6F7FB)
+                          : const Color(0xFF0F172A),
+                      subColor: isDarkMode
+                          ? const Color(0xFFA8B0C2)
+                          : const Color(0xFF475569),
                       borderColor: theme.isClassicIpod
-                          ? const Color(0xFF2563EB)
-                          : const Color(0xFFCBD5E1),
-                      mockup: _classicIpodMiniMockup(),
+                          ? (isDarkMode
+                              ? const Color(0xFF60A5FA)
+                              : const Color(0xFF2563EB))
+                          : (isDarkMode
+                              ? const Color(0xFF2D3240)
+                              : const Color(0xFFCBD5E1)),
+                      mockup: _classicIpodMiniMockup(isDarkMode),
                       onTap: () {
                         HapticFeedback.mediumImpact();
                         theme.setUiThemeMode('classic_ipod');
                       },
                     ),
 
-                    const SizedBox(height: 24),
-                    Text(
-                      'PENGATURAN WARNA & KONTRAST',
-                      style: TextStyle(
-                        color: theme.textMuted,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.9,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 20),
 
-                    // Dark / OLED Switch + Dynamic Color
+                    // Single Clean Dark/Light Preview Switch
                     LiquidGlassBox(
                       borderRadius: 18,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
-                        vertical: 6,
+                        vertical: 4,
                       ),
-                      child: Column(
-                        children: [
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            activeColor: accent,
-                            title: Text(
-                              theme.isClassicIpod
-                                  ? 'Edisi Hitam Matte (iPod Black)'
-                                  : (theme.isNeoBrutalism
-                                      ? 'Mode Gelap Neo-Brutalism'
-                                      : 'Hitam Pekat AMOLED'),
-                              style: TextStyle(
-                                color: theme.textPrimary,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            subtitle: Text(
-                              'Ubah kanvas dasar menjadi gelap pekat',
-                              style: TextStyle(
-                                color: theme.textMuted,
-                                fontSize: 11.5,
-                              ),
-                            ),
-                            value: theme.oledPureBlack,
-                            onChanged: (v) => theme.setOledPureBlack(v),
+                      child: SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        activeColor: uiAccent,
+                        title: Text(
+                          theme.isClassicIpod
+                              ? 'iPod Hitam Matte'
+                              : (theme.isNeoBrutalism
+                                  ? 'Mode Gelap Editorial'
+                                  : 'Hitam Pekat AMOLED'),
+                          style: TextStyle(
+                            color: theme.textPrimary,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
                           ),
-                          Divider(color: theme.dividerColor, height: 1),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            activeColor: accent,
-                            title: Text(
-                              'Warna Dinamis dari Sampul Lagu',
-                              style: TextStyle(
-                                color: theme.textPrimary,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            subtitle: Text(
-                              'Aksen otomatis mengikuti palet cover album aktif',
-                              style: TextStyle(
-                                color: theme.textMuted,
-                                fontSize: 11.5,
-                              ),
-                            ),
-                            value: theme.dynamicFullAccentEnabled,
-                            onChanged: (v) =>
-                                theme.setDynamicFullAccentEnabled(v),
+                        ),
+                        subtitle: Text(
+                          theme.isClassicIpod
+                              ? 'Bodi grafit gelap dengan layar kontras tinggi'
+                              : (theme.isNeoBrutalism
+                                  ? 'Ubah kanvas krem menjadi gelap pekat'
+                                  : 'Latar hitam murni, hemat baterai & lebih ringan'),
+                          style: TextStyle(
+                            color: theme.textMuted,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
                           ),
-                        ],
+                        ),
+                        value: theme.oledPureBlack,
+                        onChanged: (v) {
+                          HapticFeedback.selectionClick();
+                          theme.setOledPureBlack(v);
+                        },
                       ),
-                    ),
-
-                    const SizedBox(height: 16),
-                    // Accent Swatches
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: ThemeProvider.accentPresets.map((preset) {
-                        final isSel = !theme.dynamicFullAccentEnabled &&
-                            theme.selectedPresetId == preset.id;
-                        return GestureDetector(
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            theme.setAccentPreset(preset.id);
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: isSel
-                                  ? preset.primary.withOpacity(0.18)
-                                  : theme.cardBgColor,
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(
-                                color: isSel
-                                    ? preset.primary
-                                    : theme.dividerColor,
-                                width: isSel ? 1.8 : 1.0,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 14,
-                                  height: 14,
-                                  decoration: BoxDecoration(
-                                    color: preset.primary,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const SizedBox(width: 7),
-                                Text(
-                                  preset.name,
-                                  style: TextStyle(
-                                    color: theme.textPrimary,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      }).toList(),
                     ),
                   ],
                 ),
@@ -299,35 +242,41 @@ class ThemeStudioScreen extends StatelessWidget {
     required Widget mockup,
     required VoidCallback onTap,
     bool hardShadow = false,
+    Color? hardShadowColor,
+    Color? badgeTextColor,
   }) {
+    final onCheck = accentColor.computeLuminance() > 0.45
+        ? const Color(0xFF111111)
+        : Colors.white;
     return IosSpringButton(
       onTap: onTap,
       scaleDown: 0.97,
       borderRadius: 20,
+      enableBloom: false,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
+        duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           gradient: cardBgGradient,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
             color: selected ? accentColor : borderColor,
-            width: selected ? 2.4 : (hardShadow ? 1.8 : 1.1),
+            width: selected ? 2.3 : (hardShadow ? 1.8 : 1.1),
           ),
           boxShadow: [
             if (hardShadow)
               BoxShadow(
-                color: const Color(0xFF111111),
+                color: hardShadowColor ?? const Color(0xFF111111),
                 blurRadius: 0,
                 offset: Offset(selected ? 4 : 2.5, selected ? 4 : 2.5),
               )
             else
               BoxShadow(
                 color: (selected ? accentColor : Colors.black).withOpacity(
-                  selected ? 0.24 : 0.16,
+                  selected ? 0.20 : 0.14,
                 ),
-                blurRadius: selected ? 20 : 12,
-                offset: const Offset(0, 6),
+                blurRadius: selected ? 18 : 10,
+                offset: const Offset(0, 5),
               ),
           ],
         ),
@@ -353,10 +302,10 @@ class ThemeStudioScreen extends StatelessWidget {
                         child: Text(
                           badge,
                           style: TextStyle(
-                            color: hardShadow ? const Color(0xFF111111) : accentColor,
+                            color: badgeTextColor ?? accentColor,
                             fontSize: 9.5,
                             fontWeight: FontWeight.w900,
-                            letterSpacing: 0.4,
+                            letterSpacing: 0.5,
                           ),
                         ),
                       ),
@@ -371,9 +320,7 @@ class ThemeStudioScreen extends StatelessWidget {
                           ),
                           child: Icon(
                             Icons.check_rounded,
-                            color: hardShadow
-                                ? const Color(0xFF111111)
-                                : Colors.white,
+                            color: onCheck,
                             size: 15,
                           ),
                         ),
@@ -408,17 +355,19 @@ class ThemeStudioScreen extends StatelessWidget {
     );
   }
 
-  Widget _liquidGlassMiniMockup() {
+  Widget _liquidGlassMiniMockup(bool isDark) {
     return Container(
       width: 72,
       height: 102,
       padding: const EdgeInsets.all(7),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(14),
-        gradient: const LinearGradient(
+        gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF38BDF8), Color(0xFF1E1B4B)],
+          colors: isDark
+              ? const [Color(0xFF16253A), Color(0xFF04060A)]
+              : const [Color(0xFF38BDF8), Color(0xFF1E1B4B)],
         ),
         border: Border.all(color: Colors.white30, width: 1),
       ),
@@ -427,7 +376,7 @@ class ThemeStudioScreen extends StatelessWidget {
           Container(
             height: 44,
             decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.22),
+              color: Colors.white.withOpacity(0.20),
               borderRadius: BorderRadius.circular(8),
             ),
             child: const Center(
@@ -471,17 +420,21 @@ class ThemeStudioScreen extends StatelessWidget {
     );
   }
 
-  Widget _neoBrutalMiniMockup() {
+  Widget _neoBrutalMiniMockup(bool isDark) {
+    final ink = isDark ? const Color(0xFF3B4152) : const Color(0xFF111111);
     return Container(
       width: 72,
       height: 102,
       padding: const EdgeInsets.all(7),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFFDF8),
+        color: isDark ? const Color(0xFF151820) : const Color(0xFFFFFDF8),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFF111111), width: 1.8),
-        boxShadow: const [
-          BoxShadow(color: Color(0xFF111111), offset: Offset(2.5, 2.5)),
+        border: Border.all(color: ink, width: 1.8),
+        boxShadow: [
+          BoxShadow(
+            color: isDark ? const Color(0xFF030406) : const Color(0xFF111111),
+            offset: const Offset(2.5, 2.5),
+          ),
         ],
       ),
       child: Column(
@@ -505,17 +458,21 @@ class ThemeStudioScreen extends StatelessWidget {
           Container(
             height: 5,
             width: 46,
-            color: const Color(0xFF111111),
+            color: isDark ? const Color(0xFFF6F7FB) : const Color(0xFF111111),
           ),
           const SizedBox(height: 7),
           Container(
             height: 18,
             decoration: BoxDecoration(
-              color: const Color(0xFF111111),
+              color: isDark ? const Color(0xFFFAAE2B) : const Color(0xFF111111),
               borderRadius: BorderRadius.circular(5),
             ),
-            child: const Center(
-              child: Icon(Icons.play_arrow, color: Color(0xFFFAAE2B), size: 13),
+            child: Center(
+              child: Icon(
+                Icons.play_arrow,
+                color: isDark ? const Color(0xFF111111) : const Color(0xFFFAAE2B),
+                size: 13,
+              ),
             ),
           ),
         ],
@@ -523,19 +480,24 @@ class ThemeStudioScreen extends StatelessWidget {
     );
   }
 
-  Widget _classicIpodMiniMockup() {
+  Widget _classicIpodMiniMockup(bool isDark) {
     return Container(
       width: 72,
       height: 102,
       padding: const EdgeInsets.all(6),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
+        gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0xFFECEFF4), Color(0xFFCFD6DF)],
+          colors: isDark
+              ? const [Color(0xFF2B303C), Color(0xFF151820)]
+              : const [Color(0xFFECEFF4), Color(0xFFCFD6DF)],
         ),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFF94A3B8), width: 1.3),
+        border: Border.all(
+          color: isDark ? const Color(0xFF475066) : const Color(0xFF94A3B8),
+          width: 1.3,
+        ),
       ),
       child: Column(
         children: [
@@ -583,18 +545,30 @@ class ThemeStudioScreen extends StatelessWidget {
             width: 42,
             height: 42,
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: isDark ? const Color(0xFF1B1F29) : Colors.white,
               shape: BoxShape.circle,
-              border: Border.all(color: const Color(0xFF94A3B8), width: 1),
+              border: Border.all(
+                color: isDark
+                    ? const Color(0xFF3A4152)
+                    : const Color(0xFF94A3B8),
+                width: 1,
+              ),
             ),
             child: Center(
               child: Container(
                 width: 15,
                 height: 15,
                 decoration: BoxDecoration(
-                  color: const Color(0xFFDDE2E8),
+                  color: isDark
+                      ? const Color(0xFF101218)
+                      : const Color(0xFFDDE2E8),
                   shape: BoxShape.circle,
-                  border: Border.all(color: const Color(0xFF94A3B8), width: 0.8),
+                  border: Border.all(
+                    color: isDark
+                        ? const Color(0xFF3A4152)
+                        : const Color(0xFF94A3B8),
+                    width: 0.8,
+                  ),
                 ),
               ),
             ),

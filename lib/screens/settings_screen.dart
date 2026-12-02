@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../app_version.dart';
@@ -112,7 +113,23 @@ class SettingsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = context.watch<ThemeProvider>();
     final library = context.watch<LibraryProvider>();
-    final player = context.watch<PlayerProvider>();
+    // Subscribe ONLY to settings-relevant PlayerProvider fields so SettingsScreen
+    // never rebuilds offscreen during track switches, play/pause, or lyric ticks.
+    context.select<PlayerProvider,
+        (String, String, String, bool, int, bool, bool, String, double)>(
+      (p) => (
+        p.audioQualityTier,
+        p.effectiveQualityTier,
+        p.networkQualityLabel,
+        p.waveformSeekbarEnabled,
+        p.crossfadeSeconds,
+        p.skipSilenceEnabled,
+        p.eqEnabled,
+        p.selectedEqPresetName,
+        p.stereoBalance,
+      ),
+    );
+    final player = context.read<PlayerProvider>();
     final accent = theme.accentColor;
     final isBrutal = theme.isNeoBrutalism;
 
@@ -160,12 +177,12 @@ class SettingsScreen extends StatelessWidget {
                         : BoxDecoration(
                             shape: BoxShape.circle,
                             color: (theme.isClassicIpod
-                                    ? const Color(0xFF2563EB)
+                                    ? theme.ipodAccent
                                     : accent)
                                 .withOpacity(0.18),
                             border: Border.all(
                               color: (theme.isClassicIpod
-                                      ? const Color(0xFF2563EB)
+                                      ? theme.ipodAccent
                                       : accent)
                                   .withOpacity(0.50),
                               width: 1.3,
@@ -180,7 +197,7 @@ class SettingsScreen extends StatelessWidget {
                         color: isBrutal
                             ? const Color(0xFF111111)
                             : (theme.isClassicIpod
-                                ? const Color(0xFF2563EB)
+                                ? theme.ipodAccent
                                 : accent),
                         fontSize: 20,
                         fontWeight: FontWeight.w900,
@@ -236,7 +253,7 @@ class SettingsScreen extends StatelessWidget {
                       'Ubah',
                       style: TextStyle(
                         color: theme.isClassicIpod
-                            ? const Color(0xFF2563EB)
+                            ? theme.ipodAccent
                             : theme.accentText,
                         fontSize: 11.2,
                         fontWeight: FontWeight.w800,
@@ -248,62 +265,260 @@ class SettingsScreen extends StatelessWidget {
             ),
             const SizedBox(height: 22),
 
-            // 2. Group 1 — Tampilan & Personalisasi
+            // 2. Group 1 — Tampilan & Personalisasi (Clean, Direct, Zero Redundancy)
             _sectionLabel('Tampilan & Personalisasi', theme),
             const SizedBox(height: 8),
             _settingsSurface(
               theme: theme,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              padding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _menuTile(
-                    icon: theme.isClassicIpod
-                        ? Icons.radio_button_checked_rounded
-                        : (theme.isNeoBrutalism
-                            ? Icons.auto_awesome_mosaic_rounded
-                            : Icons.blur_on_rounded),
-                    iconBg: const Color(0xFF6366F1),
-                    title: 'Studio Tema',
-                    valueText: theme.isClassicIpod
-                        ? 'Classic iPod'
-                        : (theme.isNeoBrutalism
-                            ? 'Neo-Brutalism'
-                            : 'Liquid Glass'),
-                    theme: theme,
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const ThemeStudioScreen(),
+                  // Header + Pratinjau Full-Screen link
+                  Row(
+                    children: [
+                      Text(
+                        'Gaya Tema',
+                        style: GoogleFonts.plusJakartaSans(
+                          color: theme.textPrimary,
+                          fontSize: 13.6,
+                          fontWeight: FontWeight.w800,
                         ),
-                      );
-                    },
+                      ),
+                      const Spacer(),
+                      IosSpringButton(
+                        borderRadius: 99,
+                        enableBloom: false,
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const ThemeStudioScreen(),
+                            ),
+                          );
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'Pratinjau',
+                                style: TextStyle(
+                                  color: theme.isClassicIpod
+                                      ? theme.ipodAccent
+                                      : theme.accentText,
+                                  fontSize: 11.6,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 16,
+                                color: theme.isClassicIpod
+                                    ? theme.ipodAccent
+                                    : theme.accentText,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+
+                  // 3-Column Instant Visual Theme Switcher (No "BARU" tag!)
+                  Row(
+                    children: [
+                      _buildThemeQuickTile(
+                        title: 'Liquid',
+                        subtitle: 'Kaca',
+                        selected: !theme.isNeoBrutalism && !theme.isClassicIpod,
+                        theme: theme,
+                        accent: theme.isClassicIpod ? theme.ipodAccent : accent,
+                        preview: _miniThemeBadge(
+                          colors: const [Color(0xFF1A2542), Color(0xFF0A0E1A)],
+                          dotColor: const Color(0xFF38BDF8),
+                          icon: Icons.blur_on_rounded,
+                          iconColor: Colors.white,
+                          borderColor: Colors.white24,
+                        ),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          theme.setUiThemeMode('liquid_glass');
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                      _buildThemeQuickTile(
+                        title: 'Brutalism',
+                        subtitle: 'Editorial',
+                        selected: theme.isNeoBrutalism,
+                        theme: theme,
+                        accent: theme.isClassicIpod ? theme.ipodAccent : accent,
+                        preview: _miniThemeBadge(
+                          colors: theme.oledPureBlack
+                              ? const [Color(0xFF1F232F), Color(0xFF12151E)]
+                              : const [Color(0xFFFAF4E6), Color(0xFFF1E3C6)],
+                          dotColor: const Color(0xFFFAAE2B),
+                          icon: Icons.grid_view_rounded,
+                          iconColor: theme.oledPureBlack
+                              ? const Color(0xFFFAAE2B)
+                              : const Color(0xFF111111),
+                          borderColor: theme.oledPureBlack
+                              ? const Color(0xFF3B4152)
+                              : const Color(0xFF111111),
+                        ),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          theme.setUiThemeMode('neo_brutalism');
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                      _buildThemeQuickTile(
+                        title: 'Classic iPod',
+                        subtitle: 'Retro',
+                        selected: theme.isClassicIpod,
+                        theme: theme,
+                        accent: theme.isClassicIpod ? theme.ipodAccent : accent,
+                        preview: _miniThemeBadge(
+                          colors: theme.oledPureBlack
+                              ? const [Color(0xFF282D38), Color(0xFF13161F)]
+                              : const [Color(0xFFF3F6FA), Color(0xFFD9E0E8)],
+                          dotColor: const Color(0xFF2563EB),
+                          icon: Icons.radio_button_checked_rounded,
+                          iconColor: theme.oledPureBlack
+                              ? const Color(0xFF60A5FA)
+                              : const Color(0xFF1E293B),
+                          borderColor: theme.oledPureBlack
+                              ? const Color(0xFF3E4658)
+                              : const Color(0xFFB8C2CE),
+                        ),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          theme.setUiThemeMode('classic_ipod');
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Divider(height: 1, thickness: 0.7, color: theme.dividerColor),
+
+                  // 1-Tap Inline Dark / OLED Switch (No hunting in sub-menus!)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: isBrutal
+                                ? const Color(0xFF1E293B)
+                                : const Color(0xFF64748B).withOpacity(
+                                    theme.isLightCanvas ? 0.14 : 0.20,
+                                  ),
+                            borderRadius: BorderRadius.circular(
+                              isBrutal ? 9 : 10,
+                            ),
+                            border: isBrutal
+                                ? Border.all(
+                                    color: theme.brutalBorderColor,
+                                    width: 1.6,
+                                  )
+                                : null,
+                          ),
+                          child: Icon(
+                            Icons.dark_mode_rounded,
+                            color: isBrutal
+                                ? Colors.white
+                                : (theme.isLightCanvas
+                                    ? const Color(0xFF334155)
+                                    : const Color(0xFFCBD5E1)),
+                            size: 18,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                theme.isClassicIpod
+                                    ? 'iPod Hitam Matte'
+                                    : (isBrutal
+                                        ? 'Mode Gelap Editorial'
+                                        : 'Hitam Pekat AMOLED'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: theme.textPrimary,
+                                  fontSize: 14.0,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.15,
+                                ),
+                              ),
+                              Text(
+                                theme.isClassicIpod
+                                    ? 'Bodi grafit gelap dengan kontras tinggi'
+                                    : (isBrutal
+                                        ? 'Ubah kanvas krem menjadi gelap pekat'
+                                        : 'Latar hitam murni, hemat daya & ringan'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: theme.textMuted,
+                                  fontSize: 11.0,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch.adaptive(
+                          value: theme.oledPureBlack,
+                          activeColor: theme.isClassicIpod
+                              ? theme.ipodAccent
+                              : theme.accentText,
+                          onChanged: (v) {
+                            HapticFeedback.selectionClick();
+                            theme.setOledPureBlack(v);
+                          },
+                        ),
+                      ],
+                    ),
                   ),
                   _menuDivider(theme),
+
+                  // Warna & Aksen (Accent swatches + Dynamic Cover Color only)
                   _menuTile(
                     icon: Icons.palette_rounded,
                     iconBg: const Color(0xFFEC4899),
-                    title: 'Warna & Mode Gelap',
-                    valueText: theme.oledPureBlack
-                        ? 'Gelap Pekat'
-                        : (theme.dynamicFullAccentEnabled
-                            ? 'Ikuti Sampul'
-                            : 'Manual'),
+                    title: 'Warna & Aksen',
+                    valueText: theme.dynamicFullAccentEnabled
+                        ? 'Ikuti Sampul'
+                        : theme.activePreset.name,
                     theme: theme,
                     onTap: () => _openColorMenuSheet(context),
                   ),
                   _menuDivider(theme),
+
+                  // Pemutar & Lirik (Cover style, Seekbar style, Lyric align & size)
                   _menuTile(
-                    icon: Icons.album_rounded,
+                    icon: Icons.lyrics_rounded,
                     iconBg: const Color(0xFF8B5CF6),
-                    title: 'Pemutar, Lirik & Visual',
-                    valueText: theme.playerCoverStyle == 'vinyl'
-                        ? 'Vinyl'
-                        : 'Sampul 3D',
+                    title: 'Pemutar & Lirik',
+                    valueText:
+                        '${theme.playerCoverStyle == 'vinyl' ? 'Vinyl' : 'Sampul 3D'} • ${player.waveformSeekbarEnabled ? 'Wave' : 'Garis'}',
                     theme: theme,
                     onTap: () => _openPlayerLyricsMenuSheet(context),
                   ),
                   _menuDivider(theme),
+
+                  // Selera Musik & Algoritma
                   _menuTile(
                     icon: Icons.auto_awesome_rounded,
                     iconBg: const Color(0xFFF43F5E),
@@ -361,7 +576,7 @@ class SettingsScreen extends StatelessWidget {
                                         : 'Hemat Data'))),
                         style: TextStyle(
                           color: theme.isClassicIpod
-                              ? const Color(0xFF2563EB)
+                              ? theme.ipodAccent
                               : theme.accentText,
                           fontSize: 11.2,
                           fontWeight: FontWeight.w800,
@@ -711,6 +926,166 @@ class SettingsScreen extends StatelessWidget {
     );
   }
 
+  Widget _buildThemeQuickTile({
+    required String title,
+    required String subtitle,
+    required bool selected,
+    required ThemeProvider theme,
+    required Color accent,
+    required Widget preview,
+    required VoidCallback onTap,
+  }) {
+    final isBrutal = theme.isNeoBrutalism;
+    final isLightIpod = theme.isClassicIpod && theme.isLightCanvas;
+    return Expanded(
+      child: IosSpringButton(
+        onTap: onTap,
+        scaleDown: 0.96,
+        borderRadius: isBrutal ? 11 : 14,
+        enableBloom: false,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.fromLTRB(8, 10, 8, 9),
+          decoration: isBrutal
+              ? BoxDecoration(
+                  color: selected
+                      ? Color.lerp(theme.cardBgColor, accent, 0.28)
+                      : theme.cardBgColor,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(
+                    color: theme.brutalBorderColor,
+                    width: selected ? 2.2 : 1.6,
+                  ),
+                  boxShadow: selected
+                      ? [
+                          BoxShadow(
+                            color: theme.brutalShadowColor,
+                            blurRadius: 0,
+                            offset: const Offset(2.2, 2.2),
+                          ),
+                        ]
+                      : null,
+                )
+              : BoxDecoration(
+                  color: selected
+                      ? accent.withOpacity(theme.isLightCanvas ? 0.14 : 0.18)
+                      : (isLightIpod
+                          ? const Color(0xFFE7ECF2)
+                          : theme.subtleFill),
+                  borderRadius: BorderRadius.circular(
+                    theme.isClassicIpod ? 12 : 14,
+                  ),
+                  border: Border.all(
+                    color: selected ? accent : theme.dividerColor,
+                    width: selected ? 1.6 : 0.9,
+                  ),
+                ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  preview,
+                  if (selected)
+                    Positioned(
+                      right: -4,
+                      top: -4,
+                      child: Container(
+                        width: 16,
+                        height: 16,
+                        decoration: BoxDecoration(
+                          color: accent,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: theme.cardBgColor,
+                            width: 1.5,
+                          ),
+                        ),
+                        child: Icon(
+                          Icons.check_rounded,
+                          size: 10,
+                          color: accent.computeLuminance() > 0.45
+                              ? const Color(0xFF111111)
+                              : Colors.white,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.plusJakartaSans(
+                  color: theme.textPrimary,
+                  fontSize: 11.8,
+                  fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+                  letterSpacing: -0.2,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: selected
+                      ? (isBrutal ? theme.textPrimary : accent)
+                      : theme.textMuted,
+                  fontSize: 9.8,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _miniThemeBadge({
+    required List<Color> colors,
+    required Color dotColor,
+    required IconData icon,
+    required Color iconColor,
+    required Color borderColor,
+  }) {
+    return Container(
+      width: 40,
+      height: 40,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: colors,
+        ),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: borderColor, width: 1.1),
+      ),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Icon(icon, size: 19, color: iconColor),
+          Positioned(
+            right: 4,
+            bottom: 4,
+            child: Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                color: dotColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildQualityOption({
     required String label,
     required String sub,
@@ -888,6 +1263,10 @@ class SettingsScreen extends StatelessWidget {
       builder: (_) => Consumer<ThemeProvider>(
         builder: (context, theme, _) {
           final isBrutal = theme.isNeoBrutalism;
+          final isLiquid = !isBrutal && !theme.isClassicIpod;
+          final switchAccent = theme.isClassicIpod
+              ? theme.ipodAccent
+              : theme.accentText;
           return ZunifySheetContainer(
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
             child: SafeArea(
@@ -900,13 +1279,13 @@ class SettingsScreen extends StatelessWidget {
                   const SizedBox(height: 14),
                   Text(
                     'Warna & Aksen',
-                    style: TextStyle(
+                    style: GoogleFonts.plusJakartaSans(
                       color: theme.textPrimary,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
+                      fontSize: 17.5,
+                      fontWeight: FontWeight.w900,
                     ),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: Text(
@@ -917,44 +1296,53 @@ class SettingsScreen extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
+                    subtitle: Text(
+                      'Aksen tombol otomatis mengikuti warna cover aktif',
+                      style: TextStyle(
+                        color: theme.textMuted,
+                        fontSize: 11.4,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                     value: theme.dynamicFullAccentEnabled,
-                    activeColor: theme.accentText,
-                    onChanged: (v) => theme.setDynamicFullAccentEnabled(v),
+                    activeColor: switchAccent,
+                    onChanged: (v) {
+                      HapticFeedback.selectionClick();
+                      theme.setDynamicFullAccentEnabled(v);
+                    },
                   ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      'Cahaya Latar Sampul',
-                      style: TextStyle(
-                        color: theme.textPrimary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
+                  if (isLiquid)
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        'Cahaya Latar Sampul',
+                        style: TextStyle(
+                          color: theme.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                    ),
-                    value: theme.dynamicAlbumColorEnabled,
-                    activeColor: theme.accentText,
-                    onChanged: (v) => theme.setDynamicAlbumColorEnabled(v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      isBrutal ? 'Mode Gelap Neo-Brutalism' : 'Hitam Pekat OLED',
-                      style: TextStyle(
-                        color: theme.textPrimary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
+                      subtitle: Text(
+                        'Pantulan lembut warna sampul di latar belakang',
+                        style: TextStyle(
+                          color: theme.textMuted,
+                          fontSize: 11.4,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
+                      value: theme.dynamicAlbumColorEnabled,
+                      activeColor: switchAccent,
+                      onChanged: (v) {
+                        HapticFeedback.selectionClick();
+                        theme.setDynamicAlbumColorEnabled(v);
+                      },
                     ),
-                    value: theme.oledPureBlack,
-                    activeColor: theme.accentText,
-                    onChanged: (v) => theme.setOledPureBlack(v),
-                  ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   Text(
                     'Pilihan Warna Manual',
                     style: TextStyle(
                       color: theme.textSecondary,
-                      fontSize: 12.5,
+                      fontSize: 12.2,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -968,14 +1356,19 @@ class SettingsScreen extends StatelessWidget {
                       crossAxisCount: 2,
                       mainAxisSpacing: 8,
                       crossAxisSpacing: 8,
-                      mainAxisExtent: 48,
+                      mainAxisExtent: 46,
                     ),
                     itemBuilder: (context, idx) {
                       final preset = ThemeProvider.accentPresets[idx];
                       final selected = theme.selectedPresetId == preset.id &&
                           !theme.dynamicFullAccentEnabled;
+                      final onPreset = preset.primary.computeLuminance() > 0.45
+                          ? const Color(0xFF111111)
+                          : Colors.white;
                       return IosSpringButton(
+                        enableBloom: false,
                         onTap: () {
+                          HapticFeedback.selectionClick();
                           if (theme.dynamicFullAccentEnabled) {
                             theme.setDynamicFullAccentEnabled(false);
                           }
@@ -1009,20 +1402,21 @@ class SettingsScreen extends StatelessWidget {
                                 )
                               : BoxDecoration(
                                   color: selected
-                                      ? preset.primary.withOpacity(0.20)
+                                      ? preset.primary.withOpacity(0.18)
                                       : theme.subtleFill,
-                                  borderRadius: BorderRadius.circular(14),
+                                  borderRadius: BorderRadius.circular(13),
                                   border: Border.all(
                                     color: selected
                                         ? preset.primary
                                         : theme.dividerColor,
+                                    width: selected ? 1.5 : 0.9,
                                   ),
                                 ),
                           child: Row(
                             children: [
                               Container(
-                                width: 22,
-                                height: 22,
+                                width: 20,
+                                height: 20,
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
                                   gradient: LinearGradient(
@@ -1036,10 +1430,10 @@ class SettingsScreen extends StatelessWidget {
                                       : null,
                                 ),
                                 child: selected
-                                    ? const Icon(
+                                    ? Icon(
                                         Icons.check_rounded,
                                         size: 13,
-                                        color: Color(0xFF111111),
+                                        color: onPreset,
                                       )
                                     : null,
                               ),
@@ -1076,11 +1470,17 @@ class SettingsScreen extends StatelessWidget {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => Consumer<ThemeProvider>(
-        builder: (context, theme, _) {
+      builder: (_) => Consumer2<ThemeProvider, PlayerProvider>(
+        builder: (context, theme, player, _) {
           final accent = theme.isClassicIpod
               ? const Color(0xFF2563EB)
               : theme.accentColor;
+          final align = theme.lyricsCenterAligned
+              ? TextAlign.center
+              : TextAlign.left;
+          final crossAlign = theme.lyricsCenterAligned
+              ? CrossAxisAlignment.center
+              : CrossAxisAlignment.start;
           return ZunifySheetContainer(
             constraints: BoxConstraints(
               maxHeight: MediaQuery.of(context).size.height * 0.85,
@@ -1089,6 +1489,7 @@ class SettingsScreen extends StatelessWidget {
             child: SafeArea(
               top: false,
               child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1096,184 +1497,206 @@ class SettingsScreen extends StatelessWidget {
                     _sheetHandle(theme),
                     const SizedBox(height: 14),
                     Text(
-                      'Pemutar, Lirik & Visual',
-                      style: TextStyle(
+                      'Pemutar & Lirik',
+                      style: GoogleFonts.plusJakartaSans(
                         color: theme.textPrimary,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
+                        fontSize: 17.5,
+                        fontWeight: FontWeight.w900,
                       ),
                     ),
-                  const SizedBox(height: 14),
-                  _sheetSubLabel('Gaya Sampul', theme),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      _optionSegmentButton(
-                        label: 'Sampul 3D',
-                        icon: Icons.album_rounded,
-                        selected: theme.playerCoverStyle != 'vinyl',
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => theme.setPlayerCoverStyle('artwork'),
-                      ),
-                      const SizedBox(width: 8),
-                      _optionSegmentButton(
-                        label: 'Vinyl',
-                        icon: Icons.radio_button_checked_rounded,
-                        selected: theme.playerCoverStyle == 'vinyl',
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => theme.setPlayerCoverStyle('vinyl'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  _sheetSubLabel('Tata Letak Pemutar', theme),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      _optionSegmentButton(
-                        label: 'Kompak',
-                        selected: theme.playerSpacingMode == 'compact',
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => theme.setPlayerSpacingMode('compact'),
-                      ),
-                      const SizedBox(width: 8),
-                      _optionSegmentButton(
-                        label: 'Seimbang',
-                        selected: theme.playerSpacingMode == 'balanced',
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => theme.setPlayerSpacingMode('balanced'),
-                      ),
-                      const SizedBox(width: 8),
-                      _optionSegmentButton(
-                        label: 'Lega',
-                        selected: theme.playerSpacingMode == 'spacious',
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => theme.setPlayerSpacingMode('spacious'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  _sheetSubLabel('Posisi & Ukuran Lirik', theme),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      _optionSegmentButton(
-                        label: 'Rata Kiri',
-                        icon: Icons.format_align_left_rounded,
-                        selected: !theme.lyricsCenterAligned,
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => theme.setLyricsCenterAligned(false),
-                      ),
-                      const SizedBox(width: 8),
-                      _optionSegmentButton(
-                        label: 'Rata Tengah',
-                        icon: Icons.format_align_center_rounded,
-                        selected: theme.lyricsCenterAligned,
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => theme.setLyricsCenterAligned(true),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      _optionSegmentButton(
-                        label: 'Kecil',
-                        selected: theme.lyricsFontScale < 0.95,
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => theme.setLyricsFontScale(0.90),
-                      ),
-                      const SizedBox(width: 8),
-                      _optionSegmentButton(
-                        label: 'Normal',
-                        selected: theme.lyricsFontScale >= 0.95 &&
-                            theme.lyricsFontScale <= 1.07,
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => theme.setLyricsFontScale(1.0),
-                      ),
-                      const SizedBox(width: 8),
-                      _optionSegmentButton(
-                        label: 'Besar',
-                        selected: theme.lyricsFontScale > 1.07,
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => theme.setLyricsFontScale(1.14),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  _sheetSubLabel('Kecepatan Animasi', theme),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      _optionSegmentButton(
-                        label: 'Cepat',
-                        selected: theme.animationSpeedMultiplier < 0.82,
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => theme.setAnimationSpeedMultiplier(0.72),
-                      ),
-                      const SizedBox(width: 8),
-                      _optionSegmentButton(
-                        label: 'Responsif',
-                        selected: theme.animationSpeedMultiplier >= 0.82 &&
-                            theme.animationSpeedMultiplier <= 1.05,
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => theme.setAnimationSpeedMultiplier(0.88),
-                      ),
-                      const SizedBox(width: 8),
-                      _optionSegmentButton(
-                        label: 'Halus',
-                        selected: theme.animationSpeedMultiplier > 1.05,
-                        theme: theme,
-                        accent: accent,
-                        onTap: () => theme.setAnimationSpeedMultiplier(1.20),
-                      ),
-                    ],
-                  ),
-                  if (!theme.isNeoBrutalism && !theme.isClassicIpod) ...[
-                    const SizedBox(height: 14),
-                    _sheetSubLabel('Intensitas Blur Kaca', theme),
+                    const SizedBox(height: 16),
+
+                    // 1. Gaya Sampul Pemutar
+                    _sheetSubLabel('Gaya Sampul Pemutar', theme),
                     const SizedBox(height: 8),
                     Row(
                       children: [
                         _optionSegmentButton(
-                          label: 'Ringan',
-                          selected: theme.blurIntensity <= 0.50,
+                          label: 'Sampul 3D',
+                          icon: Icons.album_rounded,
+                          selected: theme.playerCoverStyle != 'vinyl',
                           theme: theme,
                           accent: accent,
-                          onTap: () => theme.setBlurIntensity(0.40),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            theme.setPlayerCoverStyle('artwork');
+                          },
                         ),
                         const SizedBox(width: 8),
                         _optionSegmentButton(
-                          label: 'Seimbang',
-                          selected: theme.blurIntensity > 0.50 &&
-                              theme.blurIntensity < 0.90,
+                          label: 'Vinyl Berputar',
+                          icon: Icons.radio_button_checked_rounded,
+                          selected: theme.playerCoverStyle == 'vinyl',
                           theme: theme,
                           accent: accent,
-                          onTap: () => theme.setBlurIntensity(0.80),
-                        ),
-                        const SizedBox(width: 8),
-                        _optionSegmentButton(
-                          label: 'Maksimal',
-                          selected: theme.blurIntensity >= 0.90,
-                          theme: theme,
-                          accent: accent,
-                          onTap: () => theme.setBlurIntensity(1.0),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            theme.setPlayerCoverStyle('vinyl');
+                          },
                         ),
                       ],
                     ),
-                  ],
+                    if (theme.isClassicIpod) ...[
+                      const SizedBox(height: 5),
+                      Text(
+                        'Tema Classic iPod memakai tampilan Cover Flow bawaan.',
+                        style: TextStyle(
+                          color: theme.textMuted,
+                          fontSize: 11.0,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+
+                    // 2. Gaya Bar Durasi (Waveform vs Garis Minimalis)
+                    _sheetSubLabel('Gaya Bar Durasi', theme),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        _optionSegmentButton(
+                          label: 'Waveform',
+                          icon: Icons.graphic_eq_rounded,
+                          selected: player.waveformSeekbarEnabled,
+                          theme: theme,
+                          accent: accent,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            player.setWaveformSeekbarEnabled(true);
+                          },
+                        ),
+                        const SizedBox(width: 8),
+                        _optionSegmentButton(
+                          label: 'Garis Minimal',
+                          icon: Icons.horizontal_rule_rounded,
+                          selected: !player.waveformSeekbarEnabled,
+                          theme: theme,
+                          accent: accent,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            player.setWaveformSeekbarEnabled(false);
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+
+                    // 3. Posisi & Ukuran Teks Lirik + Live Preview
+                    _sheetSubLabel('Posisi & Ukuran Lirik', theme),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        _optionSegmentButton(
+                          label: 'Rata Kiri',
+                          icon: Icons.format_align_left_rounded,
+                          selected: !theme.lyricsCenterAligned,
+                          theme: theme,
+                          accent: accent,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            theme.setLyricsCenterAligned(false);
+                          },
+                        ),
+                        const SizedBox(width: 8),
+                        _optionSegmentButton(
+                          label: 'Rata Tengah',
+                          icon: Icons.format_align_center_rounded,
+                          selected: theme.lyricsCenterAligned,
+                          theme: theme,
+                          accent: accent,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            theme.setLyricsCenterAligned(true);
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        _optionSegmentButton(
+                          label: 'Kecil',
+                          selected: theme.lyricsFontScale < 0.95,
+                          theme: theme,
+                          accent: accent,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            theme.setLyricsFontScale(0.90);
+                          },
+                        ),
+                        const SizedBox(width: 8),
+                        _optionSegmentButton(
+                          label: 'Normal',
+                          selected: theme.lyricsFontScale >= 0.95 &&
+                              theme.lyricsFontScale <= 1.07,
+                          theme: theme,
+                          accent: accent,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            theme.setLyricsFontScale(1.0);
+                          },
+                        ),
+                        const SizedBox(width: 8),
+                        _optionSegmentButton(
+                          label: 'Besar',
+                          selected: theme.lyricsFontScale > 1.07,
+                          theme: theme,
+                          accent: accent,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            theme.setLyricsFontScale(1.14);
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Compact Live Lyric Preview Box
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: theme.subtleFill,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: theme.isNeoBrutalism
+                              ? theme.brutalBorderColor
+                              : theme.dividerColor,
+                          width: theme.isNeoBrutalism ? 1.6 : 0.9,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: crossAlign,
+                        children: [
+                          Text(
+                            'Setiap nada terasa lebih dekat',
+                            textAlign: align,
+                            style: GoogleFonts.plusJakartaSans(
+                              color: theme.textPrimary,
+                              fontSize: 15.5 * theme.lyricsFontScale,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -0.3,
+                              height: 1.25,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Mengalir halus mengikuti irama',
+                            textAlign: align,
+                            style: GoogleFonts.plusJakartaSans(
+                              color: theme.textMuted.withOpacity(0.72),
+                              fontSize: 13.5 * theme.lyricsFontScale,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.2,
+                              height: 1.25,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -1340,7 +1763,7 @@ class SettingsScreen extends StatelessWidget {
         builder: (ctx, theme, __) {
           final isBrutal = theme.isNeoBrutalism;
           final isIpod = theme.isClassicIpod;
-          final accent = isIpod ? const Color(0xFF2563EB) : theme.accentColor;
+          final accent = isIpod ? theme.ipodAccent : theme.accentColor;
           final onAccent = accent.computeLuminance() > 0.45
               ? const Color(0xFF111111)
               : Colors.white;
