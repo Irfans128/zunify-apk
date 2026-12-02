@@ -139,6 +139,14 @@ class ZunifyApp extends StatelessWidget {
         displayColor: textPrimary,
       ),
       iconTheme: IconThemeData(color: textPrimary),
+      splashFactory: NoSplash.splashFactory,
+      highlightColor: Colors.transparent,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        },
+      ),
       useMaterial3: true,
     );
 
@@ -154,6 +162,7 @@ class ZunifyApp extends StatelessWidget {
       child: MaterialApp(
         title: 'Zunify',
         debugShowCheckedModeBanner: false,
+        scrollBehavior: const _ZunifySmoothScrollBehavior(),
         themeMode: isLight ? ThemeMode.light : ThemeMode.dark,
         theme: appTheme,
         darkTheme: appTheme,
@@ -161,4 +170,12 @@ class ZunifyApp extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ZunifySmoothScrollBehavior extends MaterialScrollBehavior {
+  const _ZunifySmoothScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) =>
+      const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics());
 }

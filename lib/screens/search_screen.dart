@@ -497,6 +497,15 @@ class _SearchScreenState extends State<SearchScreen> {
         _showingSuggestions = false;
         _suggestions = [];
       });
+      // Smooth auto-search once user types at least 2 words of a remembered lyric
+      if (trimmed.length >= 9 && trimmed.contains(' ')) {
+        _debounceTimer = Timer(const Duration(milliseconds: 680), () {
+          if (!mounted || !_lyricSearchMode) return;
+          if (_searchController.text.trim() == trimmed) {
+            _performSearch(trimmed, allowArtistCard: false);
+          }
+        });
+      }
       return;
     }
 

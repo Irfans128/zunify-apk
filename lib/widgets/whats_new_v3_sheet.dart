@@ -7,7 +7,7 @@ import '../providers/theme_provider.dart';
 import '../screens/theme_studio_screen.dart';
 import 'liquid_background_widget.dart';
 
-const String _kWhatsNewV300ShownKey = 'whats_new_v3_0_0_shown';
+const String _kWhatsNewV300ShownKey = 'whats_new_v3_0_0_final_shown';
 
 /// Shows the one-time "Apa yang Baru di v3.0.0" showcase sheet after updating.
 Future<void> showWhatsNewV3IfNeeded(BuildContext context) async {
@@ -34,32 +34,46 @@ class _WhatsNewV3Sheet extends StatelessWidget {
 
   static const _features = [
     (
-      icon: Icons.auto_awesome_rounded,
+      icon: Icons.palette_rounded,
       color: Color(0xFF38BDF8),
-      title: 'Studio Tema & Liquid Glass Optik',
+      title: 'Studio Tema, Mode Gelap OLED & UI Lebih Halus',
       subtitle:
-          '3 tema penuh (Liquid Glass micro-grain, Neo-Brutalism, & Classic iPod) dengan tampilan pencarian kaca optik baru.',
+          '3 tema penuh (Liquid Glass, Neo-Brutalism, Classic iPod), Mode Gelap OLED pekat, plus animasi transisi mulus di seluruh layar.',
     ),
     (
-      icon: Icons.animation_rounded,
-      color: Color(0xFFA78BFA),
-      title: 'Transisi Hero Sampul & Now Playing Bersih',
+      icon: Icons.equalizer_rounded,
+      color: Color(0xFFF59E0B),
+      title: 'Equalizer Hardware, Balance L/R & Audio Pro',
       subtitle:
-          'Sampul album melayang mulus dari Mini-Player ke Now Playing dengan kontrol minimalis & elegan.',
+          'Equalizer 5-band instan, Bass Boost, Efek Ruang 3D, Balance kiri-kanan, Skip Silence, Auto-Gain, hingga USB DAC Bit-Perfect.',
+    ),
+    (
+      icon: Icons.manage_search_rounded,
+      color: Color(0xFFA78BFA),
+      title: 'Katalog Lagu Lebih Lengkap & Cari via Lirik',
+      subtitle:
+          'Pencarian lagu lebih luas termasuk trek terbatas, ditambah fitur Cari via Lirik yang langsung menebak lagu dari potongan lirik.',
     ),
     (
       icon: Icons.lyrics_rounded,
       color: Color(0xFF34D399),
-      title: 'Lirik Duet 2 Sisi, NetEase & Terjemahan 4-Server',
+      title: 'Lirik Sinkron Akurat, Romaji & Terjemahan',
       subtitle:
-          'Penyanyi bergantian kiri/kanan, 7 sumber lirik paralel, layar putih iPod, plus terjemahan anti-gagal.',
+          'Pemilihan sumber lirik paling pas & bersih khusus penyanyi utama, posisi otomatis pas saat dibuka, serta terjemahan Bahasa Indonesia.',
     ),
     (
       icon: Icons.high_quality_rounded,
-      color: Color(0xFFF59E0B),
-      title: 'Audio Lossless FLAC, Crossfade & Grid Playlist',
+      color: Color(0xFFFB7185),
+      title: 'Audio Auto Adaptif, FLAC Lossless & Automix Halus',
       subtitle:
-          'Streaming & unduh FLAC Lossless (auto-fallback), Crossfade S-Curve, Unduh 1 Playlist & Share Card baru.',
+          'Kualitas Auto sesuai sinyal, streaming & unduh FLAC Lossless, transisi lagu mulus tanpa putus, dan pemutaran latar belakang lebih stabil.',
+    ),
+    (
+      icon: Icons.bookmarks_rounded,
+      color: Color(0xFF22D3EE),
+      title: 'A-B Loop, Bookmark Detik & Output Switcher',
+      subtitle:
+          'Ulangi bagian lagu favorit, tandai detik terbaik, ganti output TWS/Speaker cepat, unduh 1 playlist, dan Share Card baru.',
     ),
   ];
 
@@ -70,10 +84,15 @@ class _WhatsNewV3Sheet extends StatelessWidget {
     final isBrutal = theme.isNeoBrutalism;
     final bottomPad = MediaQuery.viewPaddingOf(context).bottom;
 
-    return ZunifySheetContainer(
-      padding: EdgeInsets.fromLTRB(20, 12, 20, bottomPad + 20),
-      child: SingleChildScrollView(
-        child: Column(
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.86,
+      ),
+      child: ZunifySheetContainer(
+        padding: EdgeInsets.fromLTRB(20, 12, 20, bottomPad + 20),
+        child: SingleChildScrollView(
+          physics: const BouncingScrollPhysics(),
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -270,6 +289,7 @@ class _WhatsNewV3Sheet extends StatelessWidget {
             ),
           ],
         ),
+      ),
       ),
     );
   }

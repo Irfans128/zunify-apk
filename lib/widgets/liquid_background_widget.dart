@@ -25,7 +25,7 @@ class IosSpringButton extends StatefulWidget {
     required this.child,
     this.onTap,
     this.onLongPress,
-    this.scaleDown = 0.92,
+    this.scaleDown = 0.95,
     this.borderRadius = 999.0,
     this.enableHaptic = true,
     this.enableBloom = true,
@@ -136,7 +136,7 @@ class _IosSpringButtonState extends State<IosSpringButton> {
     } else {
       animatedBody = AnimatedScale(
         scale: _pressed ? widget.scaleDown : 1.0,
-        duration: Duration(milliseconds: _pressed ? 75 : 310),
+        duration: Duration(milliseconds: _pressed ? 85 : 290),
         curve: _pressed ? Curves.easeOutCubic : const _Ios27SpringCurve(),
         child: widget.enableBloom
             ? Stack(
@@ -190,14 +190,15 @@ class _IosSpringButtonState extends State<IosSpringButton> {
   }
 }
 
-/// Custom 90/120Hz Fluid Spring Curve with subtle elastic overshoot
+/// Custom 90/120Hz Organic Spring Curve — silky damped bounce with zero stiffness
 class _Ios27SpringCurve extends Curve {
   const _Ios27SpringCurve();
 
   @override
   double transformInternal(double t) {
     final inv = 1.0 - t;
-    return 1.0 - (inv * inv * (math.cos(t * math.pi * 2.15) * 0.28 + 0.72));
+    final damp = inv * inv * inv;
+    return 1.0 - (damp * math.cos(t * math.pi * 1.45));
   }
 }
 

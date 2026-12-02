@@ -158,56 +158,63 @@ class LyricsTranslationService {
     final lastSec = vocalLines.last.timestamp.inMilliseconds / 1000.0;
     if (lastSec - firstSec < 12.0 && vocalLines.length > 4) return -600.0;
 
-    // 1. Declared duration accuracy
+    // 1. Declared duration accuracy (balanced so TTML providers without declared dur aren't penalized!)
     if (targetDurationSec > 30 && declaredDurationSec > 30) {
       final durDiff = (declaredDurationSec - targetDurationSec).abs();
       if (durDiff <= 3) {
-        score += 48.0;
+        score += 28.0;
       } else if (durDiff <= 7) {
-        score += 32.0;
+        score += 20.0;
       } else if (durDiff <= 14) {
-        score += 10.0;
+        score += 8.0;
       } else {
-        score -= (durDiff * 1.8).clamp(15.0, 75.0);
+        score -= (durDiff * 2.0).clamp(18.0, 85.0);
       }
     }
 
-    // 2. Actual timestamp span coverage ( catches mislabeled SimpMusic uploads! )
+    // 2. Actual timestamp span coverage (catches mislabeled uploads & mismatched versions!)
     if (targetDurationSec > 60) {
       final tailGap = targetDurationSec - lastSec;
-      if (tailGap >= 3 && tailGap <= 33) {
+      if (tailGap >= 2 && tailGap <= 34) {
         // Last vocal ends naturally before the song's outro
-        score += 42.0;
+        score += 36.0;
+        if (declaredDurationSec <= 30) {
+          // Parity bonus when provider omits declared duration but timestamps fit cleanly
+          score += 22.0;
+        }
       } else if (tailGap > 36) {
         // Ends way too early -> likely a studio cut LRC on an extended/spoken-intro MV!
-        score -= ((tailGap - 30) * 2.1).clamp(20.0, 85.0);
+        score -= ((tailGap - 30) * 2.2).clamp(22.0, 90.0);
       } else if (tailGap < -6) {
         // Timestamps exceed the audio duration!
-        score -= (tailGap.abs() * 3.0).clamp(25.0, 95.0);
+        score -= (tailGap.abs() * 3.2).clamp(28.0, 100.0);
       }
 
       // 3. Spoken intro / early vocal coverage bonus:
-      // If the LRC starts early (<= 14s) AND still reaches the end of the song,
-      // it includes the spoken monologue / intro verse!
       if (firstSec <= 14.0 && tailGap >= 2 && tailGap <= 34) {
-        score += 34.0;
+        score += 22.0;
       }
     }
 
-    // 4. Completeness / line count bonus
-    score += (vocalLines.length.clamp(0, 65) * 1.15);
+    // 4. Completeness / line count bonus (capped cleanly so noisy bloated files never beat studio TTML!)
+    score += (vocalLines.length.clamp(0, 30) * 0.55);
 
-    // 5. True Word-by-Word / Syllable Synced Bonus (Apple Music TTML / RichSync)
-    final wordSyncedCount = vocalLines.where((l) => l.hasExactWordTiming && l.words.length > 1).length;
+    // 5. True Word-by-Word / Syllable Synced Bonus (Apple Music TTML / LyricsPlus / RichSync)
+    final wordSyncedCount = vocalLines
+        .where((l) => l.hasExactWordTiming && l.words.length > 1)
+        .length;
     if (wordSyncedCount >= (vocalLines.length * 0.4)) {
-      score += 18.0;
+      score += 24.0;
     }
 
-    // 6. Duet / Multi-Singer Agent Bonus (v1 & v2 left-right split like Spotify / Apple Music)
-    final hasV1 = vocalLines.any((l) => l.vocalAgent == 'v1');
-    final hasV2 = vocalLines.any((l) => l.vocalAgent == 'v2');
-    if (hasV1 && hasV2) {
-      score += 22.0;
+    // 6. Sanity check: heavily penalize corrupted LRCs with clustered identical timestamps
+    if (vocalLines.length >= 8) {
+      final uniqueTimestamps =
+          vocalLines.map((l) => l.timestamp.inMilliseconds).toSet().length;
+      final dupRatio = 1.0 - (uniqueTimestamps / vocalLines.length);
+      if (dupRatio > 0.25) {
+        score -= 40.0;
+      }
     }
 
     return score;
@@ -536,7 +543,7 @@ class LyricsTranslationService {
             isSynced: true,
             declaredDurationSec: hitDur,
             targetDurationSec: totalDurationSec,
-            providerBonus: hasWordSync ? 20.0 : 8.5,
+            providerBonus: hasWordSync ? 15.0 : 8.0,
           ),
           declaredDurationSec: hitDur,
         ),
@@ -593,12 +600,13 @@ class LyricsTranslationService {
             sourceName: 'SimpMusic Synced',
           );
 
+          final isRichSync = rawSynced == rawRich && rawRich != null;
           final score = _scoreLyricsCandidate(
             lines: lines,
             isSynced: true,
             declaredDurationSec: itemDur,
             targetDurationSec: totalDurationSec,
-            providerBonus: 6.0,
+            providerBonus: isRichSync ? 19.0 : 13.0,
           );
 
           candidates.add(
@@ -713,9 +721,6 @@ class LyricsTranslationService {
       if (rawLyricsList == null || rawLyricsList.isEmpty) return const [];
 
       final parsedLines = <LyricLine>[];
-      final rawSingers = <String?>[];
-      final partIndices = <int?>[];
-      final bool isMultiSinger = _isKnownMultiSingerTrack(artist, title);
 
       for (final item in rawLyricsList) {
         final m = item as Map<String, dynamic>;
@@ -797,9 +802,6 @@ class LyricsTranslationService {
         final cleanedText = _cleanAndSanitizeLyricText(leadTextSource);
         if (cleanedText.isEmpty) continue;
 
-        rawSingers.add(rawSinger.isNotEmpty ? rawSinger : null);
-        partIndices.add((elem?['songPartIndex'] as num?)?.toInt());
-
         parsedLines.add(
           LyricLine(
             timestamp: Duration(milliseconds: timeMs),
@@ -812,39 +814,34 @@ class LyricsTranslationService {
         );
       }
 
-      final assignedLines = _assignAlternatingVocalSides(
-        parsedLines,
-        rawAgents: rawSingers,
-        sectionIndices: partIndices,
-        isKnownMultiSinger: isMultiSinger,
-      );
-
-      final finalized = _finalizeWordTimingsAndInterludes(assignedLines);
+      final finalized = _finalizeWordTimingsAndInterludes(parsedLines);
       if (finalized.isEmpty) return const [];
 
-      final estimatedDur = finalized.last.timestamp.inSeconds + 15;
+      final hasWordSync =
+          finalized.where((l) => l.hasExactWordTiming && l.words.length > 1).length >=
+              (finalized.length * 0.4);
       final sample = finalized.map((e) => e.originalText).join(' ');
       final lyr = SyncedLyrics(
         videoId: videoId,
         isSynced: true,
         isOriginalIndonesian: detectIsIndonesian(sample),
         lines: finalized,
-        sourceName: 'Apple Music Synced',
+        sourceName: 'LyricsPlus Synced',
       );
 
       final score = _scoreLyricsCandidate(
         lines: finalized,
         isSynced: true,
-        declaredDurationSec: estimatedDur,
+        declaredDurationSec: 0,
         targetDurationSec: totalDurationSec,
-        providerBonus: 9.0,
+        providerBonus: hasWordSync ? 26.0 : 18.0,
       );
 
       return [
         _ScoredLyricsCandidate(
           lyrics: lyr,
           score: score,
-          declaredDurationSec: estimatedDur,
+          declaredDurationSec: 0,
         ),
       ];
     } catch (_) {
@@ -862,9 +859,11 @@ class LyricsTranslationService {
     int totalDurationSec,
   ) async {
     try {
-      final uri = Uri.parse(_betterLyricsUrl).replace(
-        queryParameters: {'s': title, 'a': artist},
-      );
+      final params = <String, String>{'s': title, 'a': artist};
+      if (totalDurationSec > 20) {
+        params['d'] = totalDurationSec.toString();
+      }
+      final uri = Uri.parse(_betterLyricsUrl).replace(queryParameters: params);
       final res = await _http.get(uri).timeout(const Duration(seconds: 4));
       if (res.statusCode != 200) return const [];
 
@@ -873,61 +872,39 @@ class LyricsTranslationService {
       final ttml = decoded['ttml']?.toString() ?? '';
       if (ttml.isEmpty) return const [];
 
-      final lines = _parseTtmlFormat(
-        ttml,
-        artistName: artist,
-        songTitle: title,
-      );
+      final lines = _parseTtmlFormat(ttml);
       if (lines.isEmpty) return const [];
 
-      final estimatedDur = lines.last.timestamp.inSeconds + 16;
+      final hasWordSync =
+          lines.where((l) => l.hasExactWordTiming && l.words.length > 1).length >=
+              (lines.length * 0.4);
       final sample = lines.map((e) => e.originalText).join(' ');
       final lyr = SyncedLyrics(
         videoId: videoId,
         isSynced: true,
         isOriginalIndonesian: detectIsIndonesian(sample),
         lines: lines,
-        sourceName: 'Apple Music Synced',
+        sourceName: 'Apple Music Studio',
       );
 
       final score = _scoreLyricsCandidate(
         lines: lines,
         isSynced: true,
-        declaredDurationSec: estimatedDur,
+        declaredDurationSec: 0,
         targetDurationSec: totalDurationSec,
-        providerBonus: 14.0,
+        providerBonus: hasWordSync ? 30.0 : 20.0,
       );
 
       return [
         _ScoredLyricsCandidate(
           lyrics: lyr,
           score: score,
-          declaredDurationSec: estimatedDur,
+          declaredDurationSec: 0,
         ),
       ];
     } catch (_) {
       return const [];
     }
-  }
-
-  static final RegExp _knownMultiVocalGroupRegex = RegExp(
-    r'\b(one direction|bts|blackpink|twice|newjeans|seventeen|exo|stray kids|enhypen|txt|tomorrow x together|aespa|ive|le sserafim|itzy|red velvet|nct|bigbang|2ne1|babymonster|illit|treasure|katseye|westlife|backstreet boys|little mix|fifth harmony|pentatonix|nsync|boyz ii men|linkin park|jkt48|gac|ran|hivi|project pop|maliq|tbi|the script|rascal flatts|clean bandit|the chainsmokers|silk sonic|daft punk)\b',
-    caseSensitive: false,
-  );
-
-  bool _isKnownMultiSingerTrack(String artist, String title) {
-    final combined = '$artist $title';
-    if (_knownMultiVocalGroupRegex.hasMatch(combined)) return true;
-    if (RegExp(r'\b(feat\.?|ft\.?|with|duet|vs\.?)\b', caseSensitive: false)
-        .hasMatch(combined)) {
-      return true;
-    }
-    if (artist.contains(',') ||
-        artist.contains('&') ||
-        RegExp(r'\s+x\s+', caseSensitive: false).hasMatch(artist)) {
-      return true;
-    }
-    return false;
   }
 
   String _stripTrailingParentheticalBacking(String text) {
@@ -971,111 +948,11 @@ class LyricsTranslationService {
     return current;
   }
 
-  /// Dynamically maps ANY number of singers (`v1`, `v2`, `v3`, `v4`, `v5`...) so
-  /// EVERY singer handoff alternates cleanly left (`v1`) <-> right (`v2`), while
-  /// group choruses (`group`) stay centered.
-  /// Also handles multi-singer group/duet tracks (e.g. One Direction - "18") whose
-  /// TTML/LyricsPlus lacks explicit `ttm:agent` tags by alternating on section/div
-  /// handoffs and overlapping vocal lines!
-  List<LyricLine> _assignAlternatingVocalSides(
-    List<LyricLine> lines, {
-    required List<String?> rawAgents,
-    required List<int?> sectionIndices,
-    required bool isKnownMultiSinger,
-    Set<String> groupAgentIds = const {},
-  }) {
-    if (lines.isEmpty) return lines;
-
-    bool isGroupAgent(String? raw) {
-      if (raw == null || raw.isEmpty) return false;
-      final lower = raw.toLowerCase();
-      return groupAgentIds.contains(raw) ||
-          lower == 'v1000' ||
-          lower.contains('group') ||
-          lower.contains('all');
-    }
-
-    final distinctPersons = <String>{};
-    for (final a in rawAgents) {
-      if (a != null && a.isNotEmpty && !isGroupAgent(a)) {
-        distinctPersons.add(a);
-      }
-    }
-
-    // Case A: Explicit multi-singer tags (2, 3, 4, 5+ singers like Night Changes!)
-    if (distinctPersons.length >= 2) {
-      String? lastPerson;
-      String currentSide = 'v1';
-      final out = <LyricLine>[];
-      for (int i = 0; i < lines.length; i++) {
-        final raw = i < rawAgents.length ? rawAgents[i] : null;
-        String? mapped;
-        if (isGroupAgent(raw)) {
-          mapped = 'group';
-        } else if (raw != null && raw.isNotEmpty) {
-          if (lastPerson == null) {
-            currentSide = 'v1';
-            lastPerson = raw;
-          } else if (raw != lastPerson) {
-            currentSide = currentSide == 'v1' ? 'v2' : 'v1';
-            lastPerson = raw;
-          }
-          mapped = currentSide;
-        }
-        out.add(lines[i].copyWith(vocalAgent: mapped));
-      }
-      return out;
-    }
-
-    // Case B: Known multi-singer group or duet (e.g. One Direction - "18")
-    // whose provider omitted `ttm:agent` -> alternate sides across song sections
-    // (`<div>` / `songPartIndex`) and overlapping call-and-response vocal lines!
-    if (isKnownMultiSinger && distinctPersons.isEmpty) {
-      final distinctSections = sectionIndices.whereType<int>().toSet();
-      if (distinctSections.length >= 2) {
-        int? lastSection;
-        String currentSide = 'v1';
-        int prevEndMs = -1;
-        final out = <LyricLine>[];
-
-        for (int i = 0; i < lines.length; i++) {
-          final line = lines[i];
-          final sec = i < sectionIndices.length ? sectionIndices[i] : null;
-          final startMs = line.timestamp.inMilliseconds;
-          final overlapsPrev = prevEndMs > 0 && startMs < (prevEndMs - 250);
-
-          if (lastSection == null) {
-            currentSide = 'v1';
-            lastSection = sec;
-          } else if ((sec != null && sec != lastSection) || overlapsPrev) {
-            currentSide = currentSide == 'v1' ? 'v2' : 'v1';
-            if (sec != null) lastSection = sec;
-          }
-          prevEndMs = line.endTimeMs ?? (startMs + 2500);
-          out.add(line.copyWith(vocalAgent: currentSide));
-        }
-        return out;
-      }
-    }
-
-    // Single main singer: keep clean without fake duet splitting
-    return lines;
-  }
-
-  List<LyricLine> _parseTtmlFormat(
-    String ttml, {
-    String artistName = '',
-    String songTitle = '',
-  }) {
+  List<LyricLine> _parseTtmlFormat(String ttml) {
     final lines = <LyricLine>[];
-    final rawAgents = <String?>[];
-    final sectionIndices = <int?>[];
 
     // 1. Parse <ttm:agent type="person|group|other" xml:id="..."/> declarations
-    //    - type="person" -> Main singers (v1, v2, v3, v4, v5...)
-    //    - type="group"  -> Group chorus (v1000)
-    //    - type="other"  -> Non-main voice / choir / voiceover (v2000...) -> EXCLUDED!
-    final groupAgentIds = <String>{};
+    //    - type="other" (e.g. v2000 choir/voiceover in "Sedia Aku Sebelum Hujan") -> EXCLUDED!
     final otherAgentIds = <String>{};
     final personAgentOrder = <String>[];
     final agentRegExp = RegExp(r'<ttm:agent([^>]*)/?>', caseSensitive: false);
@@ -1088,33 +965,18 @@ class LyricsTranslationService {
       if (id == null || id.isEmpty) continue;
       if (type == 'other' || RegExp(r'^v[2-9]000$').hasMatch(id.toLowerCase())) {
         otherAgentIds.add(id);
-      } else if (type == 'group' || id.toLowerCase() == 'v1000') {
-        groupAgentIds.add(id);
-      } else if (!personAgentOrder.contains(id)) {
-        personAgentOrder.add(id);
+      } else if (type != 'group' && id.toLowerCase() != 'v1000') {
+        if (!personAgentOrder.contains(id)) {
+          personAgentOrder.add(id);
+        }
       }
     }
 
     final pRegExp = RegExp(r'<p([^>]*)>(.*?)</p>', dotAll: true);
-    final divOpenRegExp = RegExp(r'<div\b[^>]*>', caseSensitive: false);
     final spanRegExp = RegExp(r'<span([^>]*)>(.*?)</span>', dotAll: true);
     final beginAttr = RegExp(r'begin="([^"]+)"');
     final endAttr = RegExp(r'end="([^"]+)"');
     final pAgentAttr = RegExp(r'ttm:agent="([^"]+)"', caseSensitive: false);
-
-    // Pre-compute byte offsets of <div> section boundaries for section-aware multi-singer fallback
-    final divStarts = divOpenRegExp.allMatches(ttml).map((m) => m.start).toList();
-    int sectionForOffset(int offset) {
-      int sec = 0;
-      for (int i = 0; i < divStarts.length; i++) {
-        if (divStarts[i] <= offset) {
-          sec = i;
-        } else {
-          break;
-        }
-      }
-      return sec;
-    }
 
     final cjkRegExp = RegExp(r'[\u3040-\u30FF\u4E00-\u9FFF]');
 
@@ -1299,9 +1161,6 @@ class LyricsTranslationService {
           ? parsedWords.last.endMs
           : pEndMs;
 
-      rawAgents.add(rawAgent);
-      sectionIndices.add(divStarts.isNotEmpty ? sectionForOffset(m.start) : null);
-
       lines.add(
         LyricLine(
           timestamp: Duration(milliseconds: pStartMs),
@@ -1316,14 +1175,7 @@ class LyricsTranslationService {
       );
     }
 
-    final assigned = _assignAlternatingVocalSides(
-      lines,
-      rawAgents: rawAgents,
-      sectionIndices: sectionIndices,
-      isKnownMultiSinger: _isKnownMultiSingerTrack(artistName, songTitle),
-      groupAgentIds: groupAgentIds,
-    );
-    return _finalizeWordTimingsAndInterludes(assigned);
+    return _finalizeWordTimingsAndInterludes(lines);
   }
 
   int _parseTtmlTimestampMs(String raw) {
@@ -1489,7 +1341,7 @@ class LyricsTranslationService {
           isSynced: isSynced,
           declaredDurationSec: itemDur,
           targetDurationSec: song.durationSeconds,
-          providerBonus: 5.0,
+          providerBonus: 17.0,
         );
 
         candidates.add(
@@ -1845,27 +1697,6 @@ class LyricsTranslationService {
     return s;
   }
 
-  /// Extracts speaker side ('v1' | 'v2' | 'group') from LRC prefix tags before stripping.
-  String? _extractLrcVocalAgent(String rawBody) {
-    final trimmed = rawBody.trimLeft();
-    final m = RegExp(
-      r'^(v\d+|male|female|boy|girl|all|duet|both|penyanyi\s*\d*)\s*:\s*',
-      caseSensitive: false,
-    ).firstMatch(trimmed);
-    if (m == null) return null;
-    final tag = m.group(1)!.toLowerCase().replaceAll(RegExp(r'\s+'), '');
-    if (tag == 'v1' || tag == 'male' || tag == 'boy' || tag == 'penyanyi1') {
-      return 'v1';
-    }
-    if (tag == 'v2' || tag == 'female' || tag == 'girl' || tag == 'penyanyi2') {
-      return 'v2';
-    }
-    if (tag == 'all' || tag == 'duet' || tag == 'both' || tag == 'v3' || tag == 'v4') {
-      return 'group';
-    }
-    return null;
-  }
-
   List<LyricLine> _parseLrcFormat(String lrcContent) {
     final rawParsed = <LyricLine>[];
     final regExp = RegExp(r'^\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\](.*)');
@@ -1883,7 +1714,6 @@ class LyricsTranslationService {
           match.group(3),
         );
         final rawBodyOriginal = match.group(4)!;
-        final vocalAgent = _extractLrcVocalAgent(rawBodyOriginal);
         final rawBody = rawBodyOriginal.replaceFirst(
           RegExp(
             r'^\s*(?:v\d+|male|female|boy|girl|all|duet|both|penyanyi\s*\d*)\s*:\s*',
@@ -2025,7 +1855,7 @@ class LyricsTranslationService {
             endTimeMs: exactEnd,
             originalText: leadText,
             words: leadWords,
-            vocalAgent: vocalAgent,
+            vocalAgent: null,
             backgroundText: null,
             backgroundWords: const [],
             hasExactWordTiming: leadWords.length > 1 || trailingEndTagMs != null,

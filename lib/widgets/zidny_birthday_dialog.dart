@@ -8,11 +8,17 @@ import '../providers/theme_provider.dart';
 import '../services/update_service.dart';
 import 'liquid_background_widget.dart';
 
-/// One-time birthday greeting popup for Zidny on Zunify v3.0.0 first launch.
-/// Marked permanently in SharedPreferences so it only appears once per device.
+/// One-time birthday greeting popup & notification for Zidny on Zunify v3.0.0 first launch.
+/// Active up to 13 Desember 2026 (23:59:59); automatically disabled for new v3.0.0 users
+/// starting 14 Desember 2026 onward.
 Future<void> showZidnyBirthdayIfFirstOpen(BuildContext context) async {
-  const kPrefDialogShown = 'zidny_bday_v300_dialog_shown';
-  const kPrefNotifShown = 'zidny_bday_v300_notif_shown';
+  // After 13 Desember 2026, do not show popup or notification to new v3.0.0 users
+  final now = DateTime.now();
+  final cutoffEnd = DateTime(2026, 12, 13, 23, 59, 59);
+  if (now.isAfter(cutoffEnd)) return;
+
+  const kPrefDialogShown = 'zidny_bday_v300_final_dialog_shown';
+  const kPrefNotifShown = 'zidny_bday_v300_final_notif_shown';
 
   final prefs = await SharedPreferences.getInstance();
   final alreadyShown = prefs.getBool(kPrefDialogShown) ?? false;
@@ -36,7 +42,7 @@ Future<void> showZidnyBirthdayIfFirstOpen(BuildContext context) async {
       id: 10122026,
       title: '🎉 Selamat Ulang Tahun, Zidny!',
       body:
-          'Barakallahu fi umrik Zidny! Sehat selalu, panjang umur, dan makin sukses dari Fannz & Zunify.',
+          'Spesial 10 Desember 2026 — Barakallahu fi umrik Zidny! Sehat selalu, panjang umur, dan makin sukses dari Fannz & Zunify.',
       localImagePath: bannerLocalPath,
     );
   }
@@ -162,7 +168,7 @@ class _ZidnyBirthdayDialogState extends State<_ZidnyBirthdayDialog> {
                           borderRadius: BorderRadius.circular(20),
                         ),
                         child: const Text(
-                          '🎂 10 Desember • Spesial',
+                          '🎂 10 Desember 2026 • Spesial',
                           style: TextStyle(
                             color: Color(0xFF111111),
                             fontSize: 11,
@@ -213,7 +219,7 @@ class _ZidnyBirthdayDialogState extends State<_ZidnyBirthdayDialog> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Barakallahu fi umrik, bro! Semoga di umur yang baru ini makin sehat, makin lancar rezekinya, tercapai semua impiannya, dan selalu seru bareng terus. Nikmatin musik favoritmu di Zunify v3.0!',
+                      'Barakallahu fi umrik, bro! Spesial di 10 Desember 2026 ini, semoga di umur yang baru makin sehat, makin lancar rezekinya, tercapai semua impiannya, dan selalu seru bareng terus. Nikmatin musik favoritmu di Zunify v3.0!',
                       style: TextStyle(
                         color: theme.textSecondary,
                         fontSize: 13.5,

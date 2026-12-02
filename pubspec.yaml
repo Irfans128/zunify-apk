@@ -13,6 +13,7 @@ dependencies:
   # Audio Engine & Background Playback (Lockscreen + Notification Controls)
   just_audio: ^0.9.40
   audio_service: ^0.18.15
+  audio_session: ^0.1.21
 
   # Networking & Storage (Private In-App Offline Downloads & Local Stats DB)
   http: ^1.2.2

@@ -26,7 +26,6 @@ import android.media.MediaMuxer
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.BassBoost
 import android.media.audiofx.DynamicsProcessing
-import android.media.audiofx.EnvironmentalReverb
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
@@ -70,7 +69,6 @@ class MainActivity : AudioServiceFragmentActivity() {
     private var bassBoost: BassBoost? = null
     private var virtualizer: Virtualizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
-    private var environmentalReverb: EnvironmentalReverb? = null
     private var dynamicsProcessing: DynamicsProcessing? = null
     private var useDynamicsForEq: Boolean = false
     private var eqEnabledState: Boolean = false
@@ -79,7 +77,6 @@ class MainActivity : AudioServiceFragmentActivity() {
     private var virtualizerStrengthState: Int = 0
     private var loudnessEnabled: Boolean = false
     private var loudnessGainMb: Int = 350
-    private var reverbPresetCode: Int = 0
     private var stereoBalance: Float = 0.0f // -1.0 (Left) .. 0.0 (Center) .. +1.0 (Right)
     private var bitPerfectPreferred: Boolean = false
     private var currentSessionId: Int = -1
@@ -149,9 +146,6 @@ class MainActivity : AudioServiceFragmentActivity() {
                     loudnessGainMb =
                         (call.argument<Number>("loudnessGainMb")?.toInt() ?: loudnessGainMb)
                             .coerceIn(0, 750)
-                    reverbPresetCode =
-                        (call.argument<Number>("reverbPreset")?.toInt() ?: reverbPresetCode)
-                            .coerceIn(0, 6)
                     stereoBalance =
                         (call.argument<Number>("stereoBalance")?.toFloat() ?: stereoBalance)
                             .coerceIn(-1.0f, 1.0f)
@@ -203,16 +197,6 @@ class MainActivity : AudioServiceFragmentActivity() {
                     loudnessGainMb = gainMb
                     ensureEffectsBound(sid)
                     applyLoudnessSettings()
-                    result.success(true)
-                }
-                "setReverbPreset" -> {
-                    val preset = (call.argument<Int>("preset") ?: 0).coerceIn(0, 6)
-                    val sid = call.argument<Int>("sessionId")
-                    reverbPresetCode = preset
-                    ensureEffectsBound(sid)
-                    applyReverbAndSoundstageEffects()
-                    applyVirtualizerEffect()
-                    syncDynamicsProcessingMasterEnabled()
                     result.success(true)
                 }
                 "setStereoBalance" -> {
@@ -1255,7 +1239,7 @@ class MainActivity : AudioServiceFragmentActivity() {
                 }
             }
 
-            // 2. DynamicsProcessing (Android 9+): True L/R Stereo Balance, Soundstage Post-EQ,
+            // 2. DynamicsProcessing (Android 9+): True L/R Stereo Balance,
             //    Limiter, and automatic Pre-EQ fallback if hardware Equalizer is unavailable.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 try {
@@ -1264,7 +1248,7 @@ class MainActivity : AudioServiceFragmentActivity() {
                         2,
                         true, 5,
                         false, 0,
-                        true, 5,
+                        false, 0,
                         true
                     ).build()
                     val dp = try {
@@ -1306,13 +1290,6 @@ class MainActivity : AudioServiceFragmentActivity() {
             } catch (_: Exception) {
                 null
             }
-
-            // 5. EnvironmentalReverb directly on sessionId (insert-mode when supported by OEM HAL)
-            environmentalReverb = try {
-                EnvironmentalReverb(0, sessionId)
-            } catch (_: Exception) {
-                null
-            }
         }
 
         applyAllDspEffects()
@@ -1320,7 +1297,6 @@ class MainActivity : AudioServiceFragmentActivity() {
 
     private fun applyAllDspEffects() {
         applyEqualizerAndBassEffects()
-        applyReverbAndSoundstageEffects()
         applyStereoBalanceSettings()
         applyVirtualizerEffect()
         applyLoudnessSettings()
@@ -1447,17 +1423,8 @@ class MainActivity : AudioServiceFragmentActivity() {
     private fun applyVirtualizerEffect() {
         val virt = virtualizer ?: return
         try {
-            val reverbSpatialBonus = when (reverbPresetCode) {
-                1 -> 260
-                2 -> 400
-                3 -> 640
-                4 -> 820
-                5 -> 960
-                6 -> 720
-                else -> 0
-            }
-            val eqVirt = if (eqEnabledState) virtualizerStrengthState else 0
-            val effective = maxOf(eqVirt, reverbSpatialBonus).coerceIn(0, 1000)
+            val effective = (if (eqEnabledState) virtualizerStrengthState else 0)
+                .coerceIn(0, 1000)
             if (virt.strengthSupported) {
                 virt.setStrength(effective.toShort())
             }
@@ -1471,125 +1438,6 @@ class MainActivity : AudioServiceFragmentActivity() {
             le.setTargetGain(if (loudnessEnabled) loudnessGainMb else 0)
             le.enabled = loudnessEnabled
         } catch (_: Exception) {}
-    }
-
-    private fun applyReverbAndSoundstageEffects() {
-        val code = reverbPresetCode.coerceIn(0, 6)
-
-        // 1. Hardware EnvironmentalReverb insert (when OEM audio HAL supports it on sessionId)
-        val env = environmentalReverb
-        if (env != null) {
-            try {
-                if (code == 0) {
-                    env.enabled = false
-                } else {
-                    when (code) {
-                        1 -> { // Kamar
-                            env.roomLevel = (-400).toShort()
-                            env.roomHFLevel = (-300).toShort()
-                            env.decayTime = 550
-                            env.decayHFRatio = 800.toShort()
-                            env.reflectionsLevel = (-600).toShort()
-                            env.reflectionsDelay = 12
-                            env.reverbLevel = (-300).toShort()
-                            env.reverbDelay = 18
-                            env.diffusion = 750.toShort()
-                            env.density = 750.toShort()
-                        }
-                        2 -> { // Studio
-                            env.roomLevel = (-250).toShort()
-                            env.roomHFLevel = (-100).toShort()
-                            env.decayTime = 850
-                            env.decayHFRatio = 1000.toShort()
-                            env.reflectionsLevel = (-350).toShort()
-                            env.reflectionsDelay = 16
-                            env.reverbLevel = (-100).toShort()
-                            env.reverbDelay = 24
-                            env.diffusion = 860.toShort()
-                            env.density = 880.toShort()
-                        }
-                        3 -> { // Ruang Luas
-                            env.roomLevel = (-150).toShort()
-                            env.roomHFLevel = (-150).toShort()
-                            env.decayTime = 1600
-                            env.decayHFRatio = 950.toShort()
-                            env.reflectionsLevel = (-200).toShort()
-                            env.reflectionsDelay = 26
-                            env.reverbLevel = 150.toShort()
-                            env.reverbDelay = 36
-                            env.diffusion = 920.toShort()
-                            env.density = 920.toShort()
-                        }
-                        4 -> { // Konser Hall
-                            env.roomLevel = 0.toShort()
-                            env.roomHFLevel = (-100).toShort()
-                            env.decayTime = 2700
-                            env.decayHFRatio = 1050.toShort()
-                            env.reflectionsLevel = (-100).toShort()
-                            env.reflectionsDelay = 38
-                            env.reverbLevel = 450.toShort()
-                            env.reverbDelay = 54
-                            env.diffusion = 1000.toShort()
-                            env.density = 960.toShort()
-                        }
-                        5 -> { // Gedung Megah
-                            env.roomLevel = 0.toShort()
-                            env.roomHFLevel = (-180).toShort()
-                            env.decayTime = 4200
-                            env.decayHFRatio = 1100.toShort()
-                            env.reflectionsLevel = 0.toShort()
-                            env.reflectionsDelay = 52
-                            env.reverbLevel = 750.toShort()
-                            env.reverbDelay = 74
-                            env.diffusion = 1000.toShort()
-                            env.density = 1000.toShort()
-                        }
-                        6 -> { // Plate Studio
-                            env.roomLevel = (-100).toShort()
-                            env.roomHFLevel = 0.toShort()
-                            env.decayTime = 1900
-                            env.decayHFRatio = 1400.toShort()
-                            env.reflectionsLevel = 150.toShort()
-                            env.reflectionsDelay = 10
-                            env.reverbLevel = 480.toShort()
-                            env.reverbDelay = 22
-                            env.diffusion = 1000.toShort()
-                            env.density = 1000.toShort()
-                        }
-                    }
-                    env.enabled = true
-                }
-            } catch (_: Exception) {}
-        }
-
-        // 2. Guaranteed Audible Acoustic Soundstage Contour via DynamicsProcessing Post-EQ
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null) {
-            try {
-                val dp = dynamicsProcessing!!
-                val cutoffs = floatArrayOf(140f, 520f, 2100f, 7000f, 20000f)
-                val gains = when (code) {
-                    1 -> floatArrayOf(2.0f, 1.5f, 0.5f, -0.9f, -1.8f)   // Kamar (hangat intim)
-                    2 -> floatArrayOf(0.9f, -0.6f, 1.4f, 2.6f, 2.2f)    // Studio (dekat & detail)
-                    3 -> floatArrayOf(2.8f, 1.0f, -1.3f, 2.0f, 3.4f)    // Ruang Luas (lega)
-                    4 -> floatArrayOf(4.4f, 2.2f, -2.2f, 2.8f, 4.6f)    // Konser Hall (megah & berkilau)
-                    5 -> floatArrayOf(5.8f, 3.4f, -3.4f, 2.2f, 5.4f)    // Gedung Megah (dalam & atmosferik)
-                    6 -> floatArrayOf(-1.6f, -0.8f, 2.4f, 4.4f, 3.8f)   // Plate Studio (vokal berkilau)
-                    else -> floatArrayOf(0f, 0f, 0f, 0f, 0f)
-                }
-                val active = code > 0
-                if (active && !dp.enabled) {
-                    dp.enabled = true
-                }
-                val postEq = DynamicsProcessing.Eq(true, active, 5)
-                for (i in 0 until 5) {
-                    postEq.setBand(
-                        i,
-                        DynamicsProcessing.EqBand(active, cutoffs[i], gains[i])
-                    )
-                }
-                dp.setPostEqAllChannelsTo(postEq)
-            } catch (_: Exception) {}
-        }
     }
 
     private fun applyStereoBalanceSettings() {
@@ -1623,7 +1471,6 @@ class MainActivity : AudioServiceFragmentActivity() {
         val dp = dynamicsProcessing ?: return
         try {
             val needDp = (useDynamicsForEq && eqEnabledState) ||
-                reverbPresetCode > 0 ||
                 kotlin.math.abs(stereoBalance) >= 0.015f
             dp.enabled = needDp
         } catch (_: Exception) {}
@@ -1649,9 +1496,7 @@ class MainActivity : AudioServiceFragmentActivity() {
             "usingDynamicsProcessing" to usingDp,
             "eqReady" to (hwEqReady || hasDp),
             "eqActive" to eqActiveNow,
-            "balanceReady" to hasDp,
-            "reverbReady" to (hasDp || environmentalReverb != null),
-            "reverbHardwareInsert" to (environmentalReverb != null)
+            "balanceReady" to hasDp
         )
     }
 
@@ -1770,9 +1615,6 @@ class MainActivity : AudioServiceFragmentActivity() {
             loudnessEnhancer?.release()
         } catch (_: Exception) {}
         try {
-            environmentalReverb?.release()
-        } catch (_: Exception) {}
-        try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 dynamicsProcessing?.release()
             }
@@ -1781,7 +1623,6 @@ class MainActivity : AudioServiceFragmentActivity() {
         bassBoost = null
         virtualizer = null
         loudnessEnhancer = null
-        environmentalReverb = null
         dynamicsProcessing = null
         useDynamicsForEq = false
     }

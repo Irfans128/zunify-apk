@@ -557,7 +557,19 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     // Main Centerpiece: Synced Lyrics View OR Spacious Apple Music Artwork/Vinyl
                     Expanded(
                       child: AnimatedSwitcher(
-                        duration: theme.animDuration(260),
+                        duration: theme.animDuration(300),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        transitionBuilder: (child, anim) => FadeTransition(
+                          opacity: anim,
+                          child: ScaleTransition(
+                            scale: Tween<double>(
+                              begin: 0.975,
+                              end: 1.0,
+                            ).animate(anim),
+                            child: child,
+                          ),
+                        ),
                         child: _showLyricsView
                             ? _buildBitChordLyricsView(
                                 song.videoId,
@@ -1703,7 +1715,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
   }) {
     final hasActiveAudioTool = player.hasCustomSpeedOrPitch ||
         player.eqEnabled ||
-        player.reverbPreset > 0 ||
         player.stereoBalance.abs() >= 0.04 ||
         player.hasActiveSleepTimer ||
         player.isAbLoopActive ||
@@ -1953,16 +1964,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           final maxSheetH = MediaQuery.of(ctx).size.height * 0.86;
           final bookmarks = p.bookmarksForSong(song.videoId);
           final curPos = p.audioPlayer.position;
-          final hasAnyDsp = p.eqEnabled ||
-              p.reverbPreset > 0 ||
-              p.stereoBalance.abs() >= 0.04;
+          final hasAnyDsp = p.eqEnabled || p.stereoBalance.abs() >= 0.04;
           final dspSummary = p.eqEnabled
               ? p.selectedEqPresetName
-              : (p.reverbPreset > 0
-                  ? p.reverbPresetLabel
-                  : (p.stereoBalance.abs() >= 0.04
-                      ? 'Balance L/R'
-                      : 'Mati'));
+              : (p.stereoBalance.abs() >= 0.04 ? 'Balance L/R' : 'Mati');
 
           Widget sectionCard({
             required Widget child,
@@ -3041,14 +3046,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
       children: [
         // Zero clutter above lyrics! Controls moved cleanly to bottom bar & iPod status bar.
 
-        // Synced Lyrics Viewport (Zero horizontal overflow + Spotify/Apple Music 2-Side Duet Support!)
+        // Synced Lyrics Viewport (Clean single-column Apple Music / Spotify layout)
         Expanded(
           key: _lyricsViewportKey,
           child: LayoutBuilder(
             builder: (context, constraints) {
               _lyricsViewportHeight = constraints.maxHeight;
               final double viewportW = constraints.maxWidth;
-              final bool isDuetSong = lyrics.hasMultipleSingers;
               const double topSafePad = 56.0;
               final double bottomSafePad =
                   (constraints.maxHeight * 0.56).clamp(140.0, 260.0);
@@ -3092,29 +3096,17 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                     ? lyrics.lines[index + 1].timestamp
                                     : player.duration;
 
-                            // Spotify/Apple Music 2-side alignment when singers alternate (v1 left, v2 right, group center)
-                            final bool isRightSinger =
-                                isDuetSong && line.vocalAgent == 'v2';
-                            final bool isCenterLine = isDuetSong
-                                ? line.vocalAgent == 'group'
-                                : theme.lyricsCenterAligned;
-
+                            final bool isCenterLine = theme.lyricsCenterAligned;
                             final Alignment scaleAnchor = isCenterLine
                                 ? Alignment.center
-                                : (isRightSinger
-                                    ? Alignment.centerRight
-                                    : Alignment.centerLeft);
+                                : Alignment.centerLeft;
 
                             final double safeViewportW =
                                 math.max(80.0, viewportW);
                             final double minLineW =
                                 math.min(180.0, safeViewportW);
-                            final double maxLineWidth = isDuetSong && !isCenterLine
-                                ? (safeViewportW - 24)
-                                        .clamp(minLineW, safeViewportW) *
-                                    0.86
-                                : (safeViewportW - 20)
-                                    .clamp(minLineW, safeViewportW);
+                            final double maxLineWidth =
+                                (safeViewportW - 20).clamp(minLineW, safeViewportW);
 
                             final Widget lineBody = isInterlude
                                 ? _buildInterludeIndicator(
@@ -3123,7 +3115,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                     theme: theme,
                                     accent: accent,
                                     centerAligned: isCenterLine,
-                                    rightAligned: isRightSinger,
                                     lineTimestamp: line.timestamp,
                                     nextTimestamp: nextTimestamp,
                                   )
@@ -3142,7 +3133,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                     theme: theme,
                                     accent: accent,
                                     centerAligned: isCenterLine,
-                                    rightAligned: isRightSinger,
                                     maxWidth: maxLineWidth,
                                     fontScale: theme.lyricsFontScale,
                                     nextTimestamp: nextTimestamp,
@@ -3432,7 +3422,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     required ThemeProvider theme,
     required Color accent,
     required bool centerAligned,
-    required bool rightAligned,
     required double maxWidth,
     required double fontScale,
     required Duration nextTimestamp,
@@ -3449,15 +3438,11 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
       letterSpacing: -0.60,
     );
 
-    final crossAlign = centerAligned
-        ? CrossAxisAlignment.center
-        : (rightAligned ? CrossAxisAlignment.end : CrossAxisAlignment.start);
-    final wrapAlign = centerAligned
-        ? WrapAlignment.center
-        : (rightAligned ? WrapAlignment.end : WrapAlignment.start);
-    final textAlign = centerAligned
-        ? TextAlign.center
-        : (rightAligned ? TextAlign.right : TextAlign.left);
+    final crossAlign =
+        centerAligned ? CrossAxisAlignment.center : CrossAxisAlignment.start;
+    final wrapAlign =
+        centerAligned ? WrapAlignment.center : WrapAlignment.start;
+    final textAlign = centerAligned ? TextAlign.center : TextAlign.left;
 
     Widget buildWordSafeText(String txt, TextStyle style) {
       return ConstrainedBox(
@@ -3646,21 +3631,18 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     required ThemeProvider theme,
     required Color accent,
     required bool centerAligned,
-    bool rightAligned = false,
     required Duration lineTimestamp,
     required Duration nextTimestamp,
   }) {
     final fgColor = theme.textPrimary;
-    final rowAlign = centerAligned
-        ? MainAxisAlignment.center
-        : (rightAligned ? MainAxisAlignment.end : MainAxisAlignment.start);
+    final rowAlign =
+        centerAligned ? MainAxisAlignment.center : MainAxisAlignment.start;
     if (!isActive) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(
           mainAxisAlignment: rowAlign,
-          mainAxisSize:
-              (centerAligned || rightAligned) ? MainAxisSize.max : MainAxisSize.min,
+          mainAxisSize: centerAligned ? MainAxisSize.max : MainAxisSize.min,
           children: List.generate(3, (i) {
             return Container(
               margin: EdgeInsets.only(right: i < 2 ? 10 : 0),
@@ -3694,8 +3676,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Row(
             mainAxisAlignment: rowAlign,
-            mainAxisSize:
-                (centerAligned || rightAligned) ? MainAxisSize.max : MainAxisSize.min,
+            mainAxisSize: centerAligned ? MainAxisSize.max : MainAxisSize.min,
             children: List.generate(3, (i) {
               final segStart = i / 3.0;
               final dotFill = ((progress - segStart) * 3.0).clamp(0.0, 1.0);

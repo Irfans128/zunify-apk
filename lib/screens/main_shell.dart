@@ -65,7 +65,11 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    final isFg = state == AppLifecycleState.resumed;
+    try {
+      context.read<PlayerProvider>().setAppLifecycleForeground(isFg);
+    } catch (_) {}
+    if (isFg) {
       _checkMissingPermissions();
     }
   }
@@ -159,15 +163,14 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             RepaintBoundary(
               child: TweenAnimationBuilder<double>(
                 key: ValueKey<int>(_selectedIndex),
-                tween: Tween<double>(begin: 0.988, end: 1.0),
-                duration: theme.animDuration(190),
-                curve: Curves.easeOutCubic,
-                builder: (context, value, child) {
-                  final opacity = ((value - 0.988) / 0.012).clamp(0.0, 1.0);
+                tween: Tween<double>(begin: 0.0, end: 1.0),
+                duration: theme.animDuration(240),
+                curve: Curves.easeOutQuart,
+                builder: (context, t, child) {
                   return Opacity(
-                    opacity: 0.80 + (0.20 * opacity),
-                    child: Transform.scale(
-                      scale: value,
+                    opacity: (0.72 + 0.28 * t).clamp(0.0, 1.0),
+                    child: Transform.translate(
+                      offset: Offset(0, (1.0 - t) * 7.0),
                       child: child,
                     ),
                   );
@@ -410,23 +413,29 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           PageRouteBuilder(
             opaque: false,
             barrierColor: Colors.black.withOpacity(0.38),
-            transitionDuration: theme.animDuration(380),
-            reverseTransitionDuration: theme.animDuration(300),
+            transitionDuration: theme.animDuration(420),
+            reverseTransitionDuration: theme.animDuration(320),
             pageBuilder: (_, __, ___) => const NowPlayingScreen(),
             transitionsBuilder: (_, anim, __, child) {
               final curved = CurvedAnimation(
                 parent: anim,
-                curve: Curves.easeOutCubic,
+                curve: Curves.easeOutQuart,
                 reverseCurve: Curves.easeInCubic,
               );
               return FadeTransition(
                 opacity: curved,
                 child: SlideTransition(
                   position: Tween<Offset>(
-                    begin: const Offset(0, 0.06),
+                    begin: const Offset(0, 0.08),
                     end: Offset.zero,
                   ).animate(curved),
-                  child: RepaintBoundary(child: child),
+                  child: ScaleTransition(
+                    scale: Tween<double>(
+                      begin: 0.97,
+                      end: 1.0,
+                    ).animate(curved),
+                    child: RepaintBoundary(child: child),
+                  ),
                 ),
               );
             },
@@ -520,25 +529,39 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                     ),
                   )
                 else
-                  IconButton(
-                    icon: Icon(
-                      player.isPlaying
-                          ? Icons.pause_rounded
-                          : Icons.play_arrow_rounded,
-                      color: theme.textPrimary,
-                      size: 26,
+                  IosSpringButton(
+                    borderRadius: 18,
+                    onTap: () => player.togglePlayPause(),
+                    child: Padding(
+                      padding: const EdgeInsets.all(7),
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 180),
+                        transitionBuilder: (child, anim) => ScaleTransition(
+                          scale: anim,
+                          child: FadeTransition(opacity: anim, child: child),
+                        ),
+                        child: Icon(
+                          player.isPlaying
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          key: ValueKey<bool>(player.isPlaying),
+                          color: theme.textPrimary,
+                          size: 25,
+                        ),
+                      ),
                     ),
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => player.togglePlayPause(),
                   ),
-                IconButton(
-                  icon: Icon(
-                    Icons.skip_next_rounded,
-                    color: theme.textSecondary,
-                    size: 23,
+                IosSpringButton(
+                  borderRadius: 18,
+                  onTap: () => player.playNext(),
+                  child: Padding(
+                    padding: const EdgeInsets.all(7),
+                    child: Icon(
+                      Icons.skip_next_rounded,
+                      color: theme.textSecondary,
+                      size: 22,
+                    ),
                   ),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => player.playNext(),
                 ),
               ],
             ),

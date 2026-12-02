@@ -126,26 +126,16 @@ class SettingsScreen extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 196),
           children: [
             Text(
-              'KONTROL',
-              style: TextStyle(
-                color: theme.accentText,
-                fontSize: 10.5,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 1.4,
-              ),
-            ),
-            const SizedBox(height: 1),
-            Text(
               'Pengaturan',
               style: GoogleFonts.plusJakartaSans(
                 color: theme.textPrimary,
-                fontSize: 28,
+                fontSize: 29,
                 fontWeight: FontWeight.w900,
-                letterSpacing: -0.8,
+                letterSpacing: -0.9,
                 height: 1.08,
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
 
             // 1. Clean Profile Header Card
             _settingsSurface(
@@ -263,7 +253,7 @@ class SettingsScreen extends StatelessWidget {
             const SizedBox(height: 8),
             _settingsSurface(
               theme: theme,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
               child: Column(
                 children: [
                   _menuTile(
@@ -293,10 +283,12 @@ class SettingsScreen extends StatelessWidget {
                   _menuTile(
                     icon: Icons.palette_rounded,
                     iconBg: const Color(0xFFEC4899),
-                    title: 'Warna & Aksen',
-                    valueText: theme.dynamicFullAccentEnabled
-                        ? 'Ikuti Sampul'
-                        : 'Manual',
+                    title: 'Warna & Mode Gelap',
+                    valueText: theme.oledPureBlack
+                        ? 'Gelap Pekat'
+                        : (theme.dynamicFullAccentEnabled
+                            ? 'Ikuti Sampul'
+                            : 'Manual'),
                     theme: theme,
                     onTap: () => _openColorMenuSheet(context),
                   ),
@@ -419,19 +411,17 @@ class SettingsScreen extends StatelessWidget {
                               : BoxDecoration(
                                   color: isAuto
                                       ? qAccent
-                                      : (theme.isClassicIpod
+                                      : (theme.isLightCanvas
                                           ? const Color(0xFFE3E9F0)
-                                          : Colors.white.withOpacity(0.06)),
+                                          : theme.subtleFill),
                                   borderRadius: BorderRadius.circular(
                                     theme.isClassicIpod ? 11 : 14,
                                   ),
                                   border: Border.all(
                                     color: isAuto
                                         ? qAccent
-                                        : (theme.isClassicIpod
-                                            ? const Color(0xFFC3CCD6)
-                                            : Colors.white12),
-                                    width: 1.1,
+                                        : theme.dividerColor,
+                                    width: 1.0,
                                   ),
                                 ),
                           child: Row(
@@ -564,12 +554,12 @@ class SettingsScreen extends StatelessWidget {
                   _menuTile(
                     icon: Icons.equalizer_rounded,
                     iconBg: const Color(0xFFF59E0B),
-                    title: 'Equalizer DSP',
+                    title: 'Equalizer',
                     valueText: player.eqEnabled
                         ? player.selectedEqPresetName
-                        : (player.reverbPreset > 0
-                            ? player.reverbPresetLabel
-                            : 'Off'),
+                        : (player.stereoBalance.abs() >= 0.04
+                            ? 'Balance L/R'
+                            : 'Mati'),
                     theme: theme,
                     onTap: () {
                       player.refreshDspStatus();
@@ -758,17 +748,13 @@ class SettingsScreen extends StatelessWidget {
               : BoxDecoration(
                   color: selected
                       ? accent
-                      : (theme.isClassicIpod
+                      : (theme.isLightCanvas
                           ? const Color(0xFFE3E9F0)
-                          : Colors.white.withOpacity(0.06)),
+                          : theme.subtleFill),
                   borderRadius: BorderRadius.circular(theme.isClassicIpod ? 11 : 14),
                   border: Border.all(
-                    color: selected
-                        ? accent
-                        : (theme.isClassicIpod
-                            ? const Color(0xFFC3CCD6)
-                            : Colors.white12),
-                    width: 1.1,
+                    color: selected ? accent : theme.dividerColor,
+                    width: 1.0,
                   ),
                 ),
           child: Column(
@@ -820,16 +806,20 @@ class SettingsScreen extends StatelessWidget {
   }) {
     final isBrutal = theme.isNeoBrutalism;
     return IosSpringButton(
+      scaleDown: 0.97,
+      borderRadius: 12,
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(vertical: 11),
         child: Row(
           children: [
             Container(
               width: 34,
               height: 34,
               decoration: BoxDecoration(
-                color: isBrutal ? iconBg : iconBg.withOpacity(0.20),
+                color: isBrutal
+                    ? iconBg
+                    : iconBg.withOpacity(theme.isLightCanvas ? 0.14 : 0.18),
                 borderRadius: BorderRadius.circular(isBrutal ? 9 : 10),
                 border: isBrutal
                     ? Border.all(color: theme.brutalBorderColor, width: 1.6)
@@ -845,26 +835,36 @@ class SettingsScreen extends StatelessWidget {
             Expanded(
               child: Text(
                 title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: theme.textPrimary,
-                  fontSize: 14.5,
+                  fontSize: 14.2,
                   fontWeight: FontWeight.w700,
+                  letterSpacing: -0.15,
                 ),
               ),
             ),
-            Text(
-              valueText,
-              style: TextStyle(
-                color: theme.textMuted,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w700,
+            const SizedBox(width: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 132),
+              child: Text(
+                valueText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.right,
+                style: TextStyle(
+                  color: theme.textMuted,
+                  fontSize: 12.2,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
-            const SizedBox(width: 4),
+            const SizedBox(width: 3),
             Icon(
               Icons.chevron_right_rounded,
-              color: theme.textMuted,
-              size: 20,
+              color: theme.textMuted.withOpacity(0.75),
+              size: 19,
             ),
           ],
         ),
@@ -1010,13 +1010,13 @@ class SettingsScreen extends StatelessWidget {
                                 )
                               : BoxDecoration(
                                   color: selected
-                                      ? preset.primary.withOpacity(0.22)
-                                      : Colors.white.withOpacity(0.06),
+                                      ? preset.primary.withOpacity(0.20)
+                                      : theme.subtleFill,
                                   borderRadius: BorderRadius.circular(14),
                                   border: Border.all(
                                     color: selected
                                         ? preset.primary
-                                        : accent.withOpacity(0.08),
+                                        : theme.dividerColor,
                                   ),
                                 ),
                           child: Row(
@@ -1292,20 +1292,23 @@ class SettingsScreen extends StatelessWidget {
     VoidCallback? onTap,
   }) {
     if (theme.isClassicIpod) {
+      final isLight = theme.isLightCanvas;
       final box = Container(
         padding: padding,
         decoration: BoxDecoration(
-          gradient: const LinearGradient(
+          gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Color(0xFFF9FBFC), Color(0xFFEAEEF3)],
+            colors: isLight
+                ? const [Color(0xFFF9FBFC), Color(0xFFEAEEF3)]
+                : const [Color(0xFF181B24), Color(0xFF12141B)],
           ),
-          borderRadius: BorderRadius.circular(15),
-          border: Border.all(color: const Color(0xFFC3CCD6), width: 1.0),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: theme.ipodWheelBorder, width: 1.0),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(0.045),
-              blurRadius: 6,
+              color: Colors.black.withOpacity(isLight ? 0.045 : 0.28),
+              blurRadius: 8,
               offset: const Offset(0, 2),
             ),
           ],
@@ -1313,7 +1316,7 @@ class SettingsScreen extends StatelessWidget {
         child: child,
       );
       if (onTap != null) {
-        return IosSpringButton(borderRadius: 15, onTap: onTap, child: box);
+        return IosSpringButton(borderRadius: 16, onTap: onTap, child: box);
       }
       return box;
     }
@@ -1849,13 +1852,17 @@ class SettingsScreen extends StatelessWidget {
     IconData? icon,
   }) {
     final isBrutal = theme.isNeoBrutalism;
+    final onSelectedColor = accent.computeLuminance() > 0.45
+        ? const Color(0xFF111111)
+        : Colors.white;
     return Expanded(
       child: IosSpringButton(
         onTap: onTap,
         borderRadius: isBrutal ? 10 : 13,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(vertical: 9.5, horizontal: 6),
           decoration: isBrutal
               ? BoxDecoration(
                   color: selected ? accent : theme.cardBgColor,
@@ -1875,10 +1882,10 @@ class SettingsScreen extends StatelessWidget {
                       : null,
                 )
               : BoxDecoration(
-                  color: selected ? accent : Colors.white.withOpacity(0.06),
+                  color: selected ? accent : theme.subtleFill,
                   borderRadius: BorderRadius.circular(13),
                   border: Border.all(
-                    color: selected ? accent : Colors.white12,
+                    color: selected ? accent : theme.dividerColor,
                   ),
                 ),
           alignment: Alignment.center,
@@ -1890,9 +1897,7 @@ class SettingsScreen extends StatelessWidget {
                 Icon(
                   icon,
                   size: 14,
-                  color: selected
-                      ? const Color(0xFF111111)
-                      : theme.textSecondary,
+                  color: selected ? onSelectedColor : theme.textSecondary,
                 ),
                 const SizedBox(width: 5),
               ],
@@ -1902,9 +1907,7 @@ class SettingsScreen extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: selected
-                        ? const Color(0xFF111111)
-                        : theme.textPrimary,
+                    color: selected ? onSelectedColor : theme.textPrimary,
                     fontWeight: FontWeight.w800,
                     fontSize: 11.8,
                   ),
@@ -1918,12 +1921,16 @@ class SettingsScreen extends StatelessWidget {
   }
 
   Widget _sectionLabel(String title, ThemeProvider theme) {
-    return Text(
-      title,
-      style: TextStyle(
-        color: theme.textSecondary,
-        fontSize: 13,
-        fontWeight: FontWeight.w800,
+    return Padding(
+      padding: const EdgeInsets.only(left: 4),
+      child: Text(
+        title.toUpperCase(),
+        style: TextStyle(
+          color: theme.textMuted,
+          fontSize: 11,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.9,
+        ),
       ),
     );
   }

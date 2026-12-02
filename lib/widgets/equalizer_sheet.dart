@@ -42,7 +42,6 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
     final bool hasCustomChanges = player.bandLevels.any((v) => v != 0) ||
         player.bassBoostStrength > 0 ||
         player.virtualizerStrength > 0 ||
-        player.reverbPreset > 0 ||
         player.stereoBalance.abs() >= 0.04;
 
     final Color cardBg = theme.isNeoBrutalism
@@ -64,7 +63,7 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
 
     final String statusText;
     final Color statusColor;
-    if (!player.eqEnabled && player.reverbPreset == 0 && player.stereoBalance.abs() < 0.04) {
+    if (!player.eqEnabled && player.stereoBalance.abs() < 0.04) {
       statusText = 'Nonaktif';
       statusColor = theme.textMuted;
     } else if (dspBound) {
@@ -79,9 +78,7 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
         ? (activePreset != null
             ? '${activePreset.name} · ${activePreset.subtitle}'
             : 'Pengaturan Kustom')
-        : (player.reverbPreset > 0
-            ? 'Ruangan: ${player.reverbPresetLabel} · Geser slider untuk aktifkan EQ'
-            : 'Geser band atau pilih preset untuk langsung aktif');
+        : 'Geser band atau pilih preset untuk langsung aktif';
 
     return ConstrainedBox(
       constraints: BoxConstraints(
@@ -214,7 +211,6 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
                           onTap: () {
                             HapticFeedback.selectionClick();
                             player.selectEqPreset(EqualizerService.presets.first);
-                            player.setReverbPreset(0);
                             player.setStereoBalance(0.0);
                           },
                           borderRadius: BorderRadius.circular(9),
@@ -528,9 +524,9 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
                 ),
                 const SizedBox(height: 12),
 
-                // Soundstage Reverb + L/R Balance Card
+                // L/R Balance Card
                 Container(
-                  padding: const EdgeInsets.fromLTRB(14, 13, 14, 12),
+                  padding: const EdgeInsets.fromLTRB(14, 13, 14, 8),
                   decoration: BoxDecoration(
                     color: cardBg,
                     borderRadius: BorderRadius.circular(16),
@@ -542,63 +538,6 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'Ruangan & Soundstage',
-                            style: TextStyle(
-                              color: theme.textPrimary,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          Text(
-                            player.reverbPresetLabel,
-                            style: TextStyle(
-                              color: player.reverbPreset > 0
-                                  ? effectiveAccent
-                                  : theme.textMuted,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 9),
-                      SizedBox(
-                        height: 33,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          physics: const BouncingScrollPhysics(),
-                          itemCount: EqualizerService.reverbPresets.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: 6),
-                          itemBuilder: (_, idx) {
-                            final item = EqualizerService.reverbPresets[idx];
-                            final selected = player.reverbPreset == item.$1;
-                            return IosGlassPillButton(
-                              label: item.$2,
-                              height: 31,
-                              padding: const EdgeInsets.symmetric(horizontal: 11.5),
-                              activeColor: effectiveAccent,
-                              isActive: selected,
-                              fontSize: 11.3,
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                player.setReverbPreset(item.$1);
-                              },
-                            );
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      Divider(
-                        height: 1,
-                        thickness: 0.6,
-                        color: theme.dividerColor.withOpacity(0.6),
-                      ),
-                      const SizedBox(height: 12),
-
                       // Stereo Balance L / R
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,

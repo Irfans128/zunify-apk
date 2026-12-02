@@ -114,12 +114,14 @@ class PlayerProvider extends ChangeNotifier {
   String? _preCuedFormatBadge;
   bool _isDualDeckOverlapping = false;
   Timer? _dualDeckOverlapTimer;
+  Timer? _dualDeckFailsafeTimer;
+  Timer? _volumeWatchdogTimer;
+  bool _isAppInForeground = true;
 
-  // Pro Audiophile Controls (Skip Silence, Loudness Norm, Hi-Res 24-bit, USB DAC Bit-Perfect, Reverb, Stereo Balance)
+  // Pro Audiophile Controls (Skip Silence, Loudness Norm, Hi-Res 24-bit, USB DAC Bit-Perfect, Stereo Balance)
   bool _skipSilenceEnabled = false;
   bool _loudnessNormEnabled = false;
   int _loudnessGainMb = 350; // 250 = Lembut, 350 = Seimbang, 550 = Kuat
-  int _reverbPreset = 0; // 0..6 (PresetReverb)
   double _stereoBalance = 0.0; // -1.0 (Left) .. 0.0 (Center) .. +1.0 (Right)
   bool _systemMonoAudio = false;
   bool _hiRes24BitEnabled = true;
@@ -292,15 +294,8 @@ class PlayerProvider extends ChangeNotifier {
   bool get skipSilenceEnabled => _skipSilenceEnabled;
   bool get loudnessNormEnabled => _loudnessNormEnabled;
   int get loudnessGainMb => _loudnessGainMb;
-  int get reverbPreset => _reverbPreset;
   double get stereoBalance => _stereoBalance;
   bool get systemMonoAudio => _systemMonoAudio;
-  String get reverbPresetLabel {
-    for (final item in EqualizerService.reverbPresets) {
-      if (item.$1 == _reverbPreset) return item.$2;
-    }
-    return 'Mati';
-  }
   bool get hiRes24BitEnabled => _hiRes24BitEnabled;
   bool get bitPerfectDacEnabled => _bitPerfectDacEnabled;
   Map<String, dynamic> get usbDacStatus => _usbDacStatus;
@@ -415,7 +410,6 @@ class PlayerProvider extends ChangeNotifier {
     _skipSilenceEnabled = prefs.getBool('skip_silence_enabled_v3') ?? false;
     _loudnessNormEnabled = prefs.getBool('loudness_norm_enabled_v3') ?? false;
     _loudnessGainMb = prefs.getInt('loudness_gain_mb_v3') ?? 350;
-    _reverbPreset = (prefs.getInt('reverb_preset_v3') ?? 0).clamp(0, 6);
     _stereoBalance =
         (prefs.getDouble('stereo_balance_v3') ?? 0.0).clamp(-1.0, 1.0);
     _hiRes24BitEnabled = prefs.getBool('hires_24bit_enabled_v3') ?? true;
@@ -559,13 +553,46 @@ class PlayerProvider extends ChangeNotifier {
       virtualizerStrength: _virtualizerStrength,
       loudnessEnabled: _loudnessNormEnabled,
       loudnessGainMb: _loudnessGainMb,
-      reverbPreset: _reverbPreset,
       stereoBalance: _stereoBalance,
     );
     if (status.isNotEmpty) {
       _dspStatus = status;
     }
     notifyListeners();
+  }
+
+  /// Called by MainShell WidgetsBindingObserver so background/Doze playback
+  /// never stalls mid-fade or loses Android AudioFocus!
+  void setAppLifecycleForeground(bool inForeground) {
+    _isAppInForeground = inForeground;
+    if (inForeground &&
+        _audioPlayer.playing &&
+        !_isDualDeckOverlapping &&
+        !_isSleepFadingOut &&
+        !_inCrossfadeOut) {
+      unawaited(_audioHandler?.ensureAudioSessionActive());
+      if (_audioPlayer.volume < 0.99) {
+        _audioPlayer.setVolume(1.0);
+      }
+    }
+  }
+
+  /// Safety watchdog ensuring Android Doze / background transitions NEVER leave
+  /// a playing track stuck silent at low volume or without AudioFocus.
+  void _armAudioOutputWatchdog({int delayMs = 750}) {
+    _volumeWatchdogTimer?.cancel();
+    _volumeWatchdogTimer = Timer(Duration(milliseconds: delayMs), () {
+      if (_audioPlayer.playing &&
+          !_isDualDeckOverlapping &&
+          !_isSleepFadingOut &&
+          !_inCrossfadeOut) {
+        unawaited(_audioHandler?.ensureAudioSessionActive());
+        if (_audioPlayer.volume < 0.99) {
+          _fadeInTimer?.cancel();
+          _audioPlayer.setVolume(1.0);
+        }
+      }
+    });
   }
 
   /// Ensures native Android DSP is freshly bound to the live active player's audioSessionId.
@@ -587,7 +614,6 @@ class PlayerProvider extends ChangeNotifier {
         enabled: _loudnessNormEnabled,
         gainMb: _loudnessGainMb,
       );
-      await _equalizerService.setReverbPreset(_reverbPreset);
       await _equalizerService.setStereoBalance(_stereoBalance);
     }
     _systemMonoAudio = await _equalizerService.getSystemMonoAudio();
@@ -743,6 +769,8 @@ class PlayerProvider extends ChangeNotifier {
   }) {
     _dualDeckOverlapTimer?.cancel();
     _dualDeckOverlapTimer = null;
+    _dualDeckFailsafeTimer?.cancel();
+    _dualDeckFailsafeTimer = null;
     if (_isDualDeckOverlapping) {
       _isDualDeckOverlapping = false;
       try {
@@ -888,12 +916,88 @@ class PlayerProvider extends ChangeNotifier {
     _preCuedQueueIndex = null;
     _preCuedFormatBadge = null;
 
-    incomingDeck.setVolume(0.0);
+    // Keep Android AudioFocus rock-solid across dual-deck overlap & background Doze!
+    unawaited(_audioHandler?.ensureAudioSessionActive());
+    incomingDeck.setVolume(_isAppInForeground ? 0.04 : 0.20);
     unawaited(incomingDeck.play());
 
+    void promoteIncomingIfNeeded() {
+      if (promoted) return;
+      promoted = true;
+      _flushListenLog();
+      _swapActiveDeck();
+      _currentIndex = nextIndex;
+      _currentSong = nextSong;
+      _abLoopStart = null;
+      _abLoopEnd = null;
+      _activeAudioFormatBadge = nextBadge;
+      _activeLyricIndex = -1;
+      _lyricsOffsetMs = 0;
+      _trackPlayStartedAt = DateTime.now();
+
+      final offlineCopy = _libraryProvider.getDownloadedSong(nextSong.videoId);
+      _audioHandler?.updateNowPlayingMediaItem(
+        MediaItem(
+          id: nextSong.videoId,
+          album: nextSong.album.isNotEmpty ? nextSong.album : 'Zunify Music',
+          title: nextSong.title,
+          artist: nextSong.artist,
+          duration: nextSong.duration,
+          artUri: offlineCopy?.localArtPath != null
+              ? Uri.file(offlineCopy!.localArtPath!)
+              : Uri.parse(nextSong.highResArtUrl),
+        ),
+      );
+      if (nextSong.highResArtUrl.isNotEmpty) {
+        unawaited(
+          _themeProvider.updateDynamicColorFromImage(
+            CachedNetworkImageProvider(nextSong.highResArtUrl),
+          ),
+        );
+      }
+      unawaited(_loadLyricsForSong(nextSong));
+      _rememberInHistory(nextSong);
+      unawaited(_libraryProvider.addToRecentlyPlayed(nextSong));
+      unawaited(_persistResumeState(force: true));
+
+      final nextSessionId = incomingDeck.androidAudioSessionId;
+      if (nextSessionId != null && nextSessionId > 0) {
+        unawaited(_syncAllDspToSession(nextSessionId));
+      }
+      notifyListeners();
+    }
+
+    void finishOverlapCleanly() {
+      _dualDeckOverlapTimer?.cancel();
+      _dualDeckOverlapTimer = null;
+      _dualDeckFailsafeTimer?.cancel();
+      _dualDeckFailsafeTimer = null;
+      if (!_isDualDeckOverlapping) return;
+      promoteIncomingIfNeeded();
+      _isDualDeckOverlapping = false;
+      _crossfadeTriggeredForCurrent = false;
+      _inCrossfadeOut = false;
+      incomingDeck.setVolume(1.0);
+      unawaited(outgoingDeck.stop());
+      unawaited(_audioHandler?.ensureAudioSessionActive());
+      _armAudioOutputWatchdog(delayMs: 500);
+      _prefetchNext();
+      _maybeFillAutoplay();
+      notifyListeners();
+    }
+
+    // Doze fail-safe: even if Android throttles periodic ticks while screen is off,
+    // guarantee the overlap completes cleanly with incomingDeck at volume 1.0!
+    _dualDeckFailsafeTimer?.cancel();
+    _dualDeckFailsafeTimer = Timer(
+      Duration(milliseconds: safeDurMs + 450),
+      finishOverlapCleanly,
+    );
+
+    final tickIntervalMs = _isAppInForeground ? 50 : 120;
     _dualDeckOverlapTimer?.cancel();
     _dualDeckOverlapTimer =
-        Timer.periodic(const Duration(milliseconds: 50), (timer) {
+        Timer.periodic(Duration(milliseconds: tickIntervalMs), (timer) {
       if (!_isDualDeckOverlapping) {
         timer.cancel();
         return;
@@ -903,68 +1007,16 @@ class PlayerProvider extends ChangeNotifier {
 
       // Equal-Power DJ Crossfade curve: cos² + sin² == 1.0 (constant perceived loudness!)
       final outVol = cos(t * pi * 0.5).clamp(0.0, 1.0);
-      final inVol = sin(t * pi * 0.5).clamp(0.0, 1.0);
+      final inVol = sin(t * pi * 0.5).clamp(0.04, 1.0);
       outgoingDeck.setVolume(outVol);
       incomingDeck.setVolume(inVol);
 
-      // Promote incoming deck to active primary right around the 45% overlap midpoint
       if (!promoted && t >= 0.45) {
-        promoted = true;
-        _flushListenLog();
-        _swapActiveDeck();
-        _currentIndex = nextIndex;
-        _currentSong = nextSong;
-        _abLoopStart = null;
-        _abLoopEnd = null;
-        _activeAudioFormatBadge = nextBadge;
-        _activeLyricIndex = -1;
-        _lyricsOffsetMs = 0;
-        _trackPlayStartedAt = DateTime.now();
-
-        final offlineCopy = _libraryProvider.getDownloadedSong(nextSong.videoId);
-        _audioHandler?.updateNowPlayingMediaItem(
-          MediaItem(
-            id: nextSong.videoId,
-            album: nextSong.album.isNotEmpty ? nextSong.album : 'Zunify Music',
-            title: nextSong.title,
-            artist: nextSong.artist,
-            duration: nextSong.duration,
-            artUri: offlineCopy?.localArtPath != null
-                ? Uri.file(offlineCopy!.localArtPath!)
-                : Uri.parse(nextSong.highResArtUrl),
-          ),
-        );
-        if (nextSong.highResArtUrl.isNotEmpty) {
-          unawaited(
-            _themeProvider.updateDynamicColorFromImage(
-              CachedNetworkImageProvider(nextSong.highResArtUrl),
-            ),
-          );
-        }
-        unawaited(_loadLyricsForSong(nextSong));
-        _rememberInHistory(nextSong);
-        unawaited(_libraryProvider.addToRecentlyPlayed(nextSong));
-        unawaited(_persistResumeState(force: true));
-
-        // Re-bind ALL hardware DSP effects (EQ, Bass, 3D, Loudness, Reverb, Stereo Balance) to promoted deck!
-        final nextSessionId = incomingDeck.androidAudioSessionId;
-        if (nextSessionId != null && nextSessionId > 0) {
-          unawaited(_syncAllDspToSession(nextSessionId));
-        }
-        notifyListeners();
+        promoteIncomingIfNeeded();
       }
 
       if (t >= 1.0) {
-        timer.cancel();
-        _dualDeckOverlapTimer = null;
-        _isDualDeckOverlapping = false;
-        _crossfadeTriggeredForCurrent = false;
-        _inCrossfadeOut = false;
-        incomingDeck.setVolume(1.0);
-        unawaited(outgoingDeck.stop());
-        _prefetchNext();
-        _maybeFillAutoplay();
-        notifyListeners();
+        finishOverlapCleanly();
       }
     });
   }
@@ -1685,10 +1737,12 @@ class PlayerProvider extends ChangeNotifier {
     _savedResumePos = Duration.zero;
     final token = ++_playToken;
 
-    // Start silky cosine fade-out on the outgoing song IN PARALLEL with resolving the next track!
-    final Future<void> outgoingFadeFuture = wasPlayingBeforeSwitch
-        ? _smoothFadeOutBeforeSwitch(token: token, durationMs: 260)
-        : Future<void>.value();
+    // Start silky cosine fade-out on outgoing track ONLY when app is in foreground
+    // (when user is outside the app, Android Doze can stall multi-step volume timers!)
+    final Future<void> outgoingFadeFuture =
+        (wasPlayingBeforeSwitch && _isAppInForeground)
+            ? _smoothFadeOutBeforeSwitch(token: token, durationMs: 240)
+            : Future<void>.value();
 
     _isLoadingTrack = true;
     _currentSong = song;
@@ -1745,6 +1799,9 @@ class PlayerProvider extends ChangeNotifier {
             isOfflineFlac ? 'Offline • FLAC Lossless' : 'Offline • Tinggi';
         await outgoingFadeFuture;
         if (token != _playToken) return;
+        try {
+          if (_audioPlayer.playing) await _audioPlayer.stop();
+        } catch (_) {}
         await _audioPlayer.setFilePath(offlineCopy.localFilePath!);
       } else if (cachedHit != null) {
         _activeAudioFormatBadge = _audioQualityTier == 'auto'
@@ -1752,6 +1809,9 @@ class PlayerProvider extends ChangeNotifier {
             : cachedHit.formatBadge;
         await outgoingFadeFuture;
         if (token != _playToken) return;
+        try {
+          if (_audioPlayer.playing) await _audioPlayer.stop();
+        } catch (_) {}
         await _audioPlayer.setFilePath(cachedHit.filePath);
       } else {
         if (_offlineModeEnabled) {
@@ -1787,6 +1847,9 @@ class PlayerProvider extends ChangeNotifier {
 
         await outgoingFadeFuture;
         if (token != _playToken) return;
+        try {
+          if (_audioPlayer.playing) await _audioPlayer.stop();
+        } catch (_) {}
 
         try {
           await _audioPlayer.setAudioSource(
@@ -1864,12 +1927,19 @@ class PlayerProvider extends ChangeNotifier {
       final wasCrossfaded = _crossfadeTriggeredForCurrent || _isCrossfadingHandoff;
       _crossfadeTriggeredForCurrent = false;
       _isCrossfadingHandoff = false;
+      // Always re-confirm Android AudioFocus before starting playback (prevents background silence!)
+      await _audioHandler?.ensureAudioSessionActive();
       if (!_isSleepFadingOut) {
-        if (wasCrossfaded && _crossfadeSeconds > 0) {
+        if (!_isAppInForeground) {
+          // Background/Doze-safe: set full volume immediately so Doze can never freeze a fade timer at 0.0!
+          _fadeInTimer?.cancel();
+          _inCrossfadeOut = false;
+          await _audioPlayer.setVolume(1.0);
+        } else if (wasCrossfaded && _crossfadeSeconds > 0) {
           _startSmoothFadeIn();
         } else {
-          // Gentle fade-in on every track change so new songs enter smoothly instead of jumping abruptly
-          _startSmoothFadeIn(durationMs: wasPlayingBeforeSwitch ? 440 : 320);
+          // Gentle fade-in in foreground so new songs enter smoothly instead of jumping abruptly
+          _startSmoothFadeIn(durationMs: wasPlayingBeforeSwitch ? 400 : 300);
         }
       }
       if (hasCustomSpeedOrPitch) {
@@ -1888,6 +1958,7 @@ class PlayerProvider extends ChangeNotifier {
       }
       notifyListeners();
       unawaited(_audioPlayer.play());
+      _armAudioOutputWatchdog(delayMs: _isAppInForeground ? 850 : 450);
       unawaited(_libraryProvider.addToRecentlyPlayed(song));
       unawaited(_persistResumeState(force: true));
 
@@ -2033,7 +2104,12 @@ class PlayerProvider extends ChangeNotifier {
       await _audioPlayer.pause();
       unawaited(_persistResumeState(force: true));
     } else {
+      await _audioHandler?.ensureAudioSessionActive();
+      if (!_isSleepFadingOut && !_inCrossfadeOut) {
+        await _audioPlayer.setVolume(1.0);
+      }
       await _audioPlayer.play();
+      _armAudioOutputWatchdog(delayMs: 500);
     }
     notifyListeners();
   }
@@ -3039,17 +3115,6 @@ class PlayerProvider extends ChangeNotifier {
     await prefs.setInt('loudness_gain_mb_v3', _loudnessGainMb);
   }
 
-  Future<void> setReverbPreset(int presetCode) async {
-    _reverbPreset = presetCode.clamp(0, 6);
-    await _equalizerService.setReverbPreset(
-      _reverbPreset,
-      sessionId: _activeSessionId,
-    );
-    notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt('reverb_preset_v3', _reverbPreset);
-  }
-
   Future<void> setStereoBalance(double balance) async {
     _stereoBalance = balance.clamp(-1.0, 1.0);
     // Snap cleanly to exact center when within 4% deadzone
@@ -3496,6 +3561,7 @@ class PlayerProvider extends ChangeNotifier {
     _sleepTimer?.cancel();
     _sleepFadeTimer?.cancel();
     _fadeInTimer?.cancel();
+    _volumeWatchdogTimer?.cancel();
     _stopLyricsTicker();
     _deckA.dispose();
     _deckB.dispose();

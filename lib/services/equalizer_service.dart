@@ -123,7 +123,7 @@ class EqualizerService {
     _virtTimer = null;
   }
 
-  /// Atomically syncs the entire DSP pipeline (EQ, Bass, 3D, Loudness, Reverb, Balance)
+  /// Atomically syncs the entire DSP pipeline (EQ, Bass, 3D, Loudness, Balance)
   /// in a single native MethodChannel call so pending slider timers can never clobber presets.
   Future<Map<String, dynamic>> applyFullDspState({
     int? sessionId,
@@ -133,7 +133,6 @@ class EqualizerService {
     required int virtualizerStrength,
     required bool loudnessEnabled,
     required int loudnessGainMb,
-    required int reverbPreset,
     required double stereoBalance,
   }) async {
     _cancelPendingSliders();
@@ -148,7 +147,6 @@ class EqualizerService {
         'virtualizer': virtualizerStrength.clamp(0, 1000),
         'loudnessEnabled': loudnessEnabled,
         'loudnessGainMb': loudnessGainMb.clamp(0, 750),
-        'reverbPreset': reverbPreset.clamp(0, 6),
         'stereoBalance': stereoBalance.clamp(-1.0, 1.0),
       });
       if (raw is Map) {
@@ -292,26 +290,7 @@ class EqualizerService {
     };
   }
 
-  static const List<(int, String)> reverbPresets = [
-    (0, 'Mati'),
-    (1, 'Kamar'),
-    (2, 'Studio'),
-    (3, 'Ruang Luas'),
-    (4, 'Konser Hall'),
-    (5, 'Gedung Megah'),
-    (6, 'Plate Studio'),
-  ];
-
   Timer? _balanceTimer;
-
-  Future<void> setReverbPreset(int presetCode, {int? sessionId}) async {
-    try {
-      await _channel.invokeMethod('setReverbPreset', {
-        'preset': presetCode.clamp(0, 6),
-        if (sessionId != null && sessionId > 0) 'sessionId': sessionId,
-      });
-    } catch (_) {}
-  }
 
   Future<void> setStereoBalance(double balance, {int? sessionId}) async {
     _balanceTimer?.cancel();

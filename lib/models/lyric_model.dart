@@ -145,18 +145,6 @@ class SyncedLyrics {
     return false;
   }
 
-  /// Returns true when the song has alternating singers (v1 & v2) for Spotify/Apple Music 2-side layout
-  bool get hasMultipleSingers {
-    bool hasV1 = false;
-    bool hasV2 = false;
-    for (final l in lines) {
-      if (l.vocalAgent == 'v1') hasV1 = true;
-      if (l.vocalAgent == 'v2') hasV2 = true;
-      if (hasV1 && hasV2) return true;
-    }
-    return false;
-  }
-
   SyncedLyrics copyWith({
     String? videoId,
     bool? isSynced,
