@@ -53,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -791,7 +792,11 @@ private fun CreatePlaylistBottomSheet(
     var name by remember { mutableStateOf("") }
     var desc by remember { mutableStateOf("") }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -841,7 +846,11 @@ private fun PlaylistMenuBottomSheet(
     onDelete: () -> Unit
 ) {
     val c = LocalZunifyColors.current
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 26.dp)) {
             Text(playlist.name, color = c.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Black)
             Text("${playlist.songs.size} lagu", color = c.textMuted, fontSize = 12.sp)

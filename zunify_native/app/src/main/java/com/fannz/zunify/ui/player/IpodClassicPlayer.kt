@@ -130,6 +130,7 @@ fun IpodClassicPlayer(
     val liveDurState by rememberUpdatedState(
         if (pb.durationMs > 0L) pb.durationMs else (song.durationSeconds * 1000L).coerceAtLeast(180_000L)
     )
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
 
     Column(
         modifier = Modifier
@@ -145,13 +146,13 @@ fun IpodClassicPlayer(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(30.dp)
-                .clickable(onClick = onDismiss)
+                .clickable { latestOnDismiss() }
                 .pointerInput(Unit) {
                     detectVerticalDragGestures(
                         onDragStart = { dragDismissAccum = 0f },
                         onVerticalDrag = { _, dy -> dragDismissAccum += dy },
                         onDragEnd = {
-                            if (dragDismissAccum > 42f) onDismiss()
+                            if (dragDismissAccum > 42f) latestOnDismiss()
                             dragDismissAccum = 0f
                         }
                     )
@@ -683,17 +684,18 @@ private fun IpodGlossyAquaProgressBar(
     ratio: Float,
     onSeekRatio: (Float) -> Unit
 ) {
+    val latestOnSeek by rememberUpdatedState(onSeekRatio)
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(14.dp)
             .pointerInput(Unit) {
-                detectTapGestures { off -> onSeekRatio((off.x / size.width.toFloat()).coerceIn(0f, 1f)) }
+                detectTapGestures { off -> latestOnSeek((off.x / size.width.toFloat()).coerceIn(0f, 1f)) }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures { change, _ ->
                     change.consume()
-                    onSeekRatio((change.position.x / size.width.toFloat()).coerceIn(0f, 1f))
+                    latestOnSeek((change.position.x / size.width.toFloat()).coerceIn(0f, 1f))
                 }
             }
     ) {

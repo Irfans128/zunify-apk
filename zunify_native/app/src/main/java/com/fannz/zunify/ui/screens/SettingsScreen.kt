@@ -57,6 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -713,7 +714,11 @@ private fun ColorAccentSheet(app: ZunifyApp, onDismiss: () -> Unit) {
     val c = LocalZunifyColors.current
     val ts by app.themeController.state.collectAsState()
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             Text("Warna & Aksen", color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Black)
             Spacer(Modifier.height(8.dp))
@@ -777,7 +782,11 @@ private fun PlayerLyricsSheet(app: ZunifyApp, onDismiss: () -> Unit) {
     val c = LocalZunifyColors.current
     val ts by app.themeController.state.collectAsState()
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -903,7 +912,11 @@ private fun PlaybackProSheet(app: ZunifyApp, onDismiss: () -> Unit) {
 
     LaunchedEffect(Unit) { app.dspEngine.refreshStatus() }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1012,7 +1025,11 @@ private fun SmartCacheSheet(app: ZunifyApp, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val stats by app.smartCache.stats.collectAsState()
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)

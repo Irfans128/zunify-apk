@@ -2,6 +2,7 @@ package com.fannz.zunify.model
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 object AppInfo {
     const val VERSION = "3.0.0"
@@ -408,8 +409,8 @@ data class SmartCacheStats(
 
     val formattedUsage: String
         get() = when {
-            usedBytes >= 1024L * 1024L * 1024L -> String.format("%.2f GB", usedBytes / (1024.0 * 1024.0 * 1024.0))
-            usedBytes >= 1024L * 1024L -> String.format("%.1f MB", usedBytes / (1024.0 * 1024.0))
+            usedBytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", usedBytes / (1024.0 * 1024.0 * 1024.0))
+            usedBytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", usedBytes / (1024.0 * 1024.0))
             usedBytes >= 1024L -> "${usedBytes / 1024L} KB"
             else -> "0 MB"
         }
@@ -457,5 +458,5 @@ data class UpdateInfo(
 ) {
     val hasZunifyG: Boolean get() = !zunifyGUrl.isNullOrBlank()
     val sizeLabel: String
-        get() = if (apkSizeBytes <= 0L) "" else String.format("%.1f MB", apkSizeBytes / (1024.0 * 1024.0))
+        get() = if (apkSizeBytes <= 0L) "" else String.format(Locale.US, "%.1f MB", apkSizeBytes / (1024.0 * 1024.0))
 }

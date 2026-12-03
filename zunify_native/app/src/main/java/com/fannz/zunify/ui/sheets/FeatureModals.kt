@@ -76,6 +76,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -126,6 +127,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDate
+import java.util.Locale
 
 /**
  * Returns true ONLY if today is on or before 13 December 2026 AND user hasn't seen it yet.
@@ -300,7 +302,11 @@ fun WhatsNewV3Sheet(
         WhatsNewCardDef(Icons.Rounded.LibraryMusic, 0xFF22D3EE, "Impor Spotify/YouTube & Rapot Wrapped", "Impor playlist publik tanpa login, Rapot Mingguan 7-hari + Poster Studio HD, serta Kartu Lagu 8 template.")
     )
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -404,7 +410,11 @@ fun WeeklyRapotSheet(app: ZunifyApp, onDismiss: () -> Unit) {
         loading = false
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -792,7 +802,11 @@ fun ShareCardSheet(app: ZunifyApp, song: Song, onDismiss: () -> Unit) {
     val cardSub = Color(tpl.sub)
     val chosenLines = selectedIndices.sorted().mapNotNull { allLines.getOrNull(it) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1100,7 +1114,11 @@ fun QrisDonationSheet(onDismiss: () -> Unit) {
         runCatching { ctx.assets.open("images/qris_fannz_qr.png").use { BitmapFactory.decodeStream(it) } }.getOrNull()
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1267,7 +1285,7 @@ fun UpdateBottomSheet(
     val targetUrl = if (activeZunifyG) info.zunifyGUrl.orEmpty() else info.apkUrl
     val targetName = if (activeZunifyG) info.zunifyGName.orEmpty().ifBlank { "ZunifyG.apk" } else info.apkName
     val targetSize = if (activeZunifyG) info.zunifyGSizeBytes else info.apkSizeBytes
-    val targetSizeLabel = if (targetSize > 0L) String.format("%.1f MB", targetSize / (1024.0 * 1024.0)) else ""
+    val targetSizeLabel = if (targetSize > 0L) String.format(Locale.US, "%.1f MB", targetSize / (1024.0 * 1024.0)) else ""
     var cachedFile by remember(targetName, targetSize) {
         mutableStateOf(app.updateService.getCachedApkIfReady(targetName, targetSize))
     }
@@ -1278,7 +1296,11 @@ fun UpdateBottomSheet(
             .filter { it.isNotEmpty() && !it.startsWith("#") }
     }
 
-    ModalBottomSheet(onDismissRequest = { if (!downloading) onDismiss() }, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = { if (!downloading) onDismiss() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1376,7 +1398,7 @@ fun UpdateBottomSheet(
 
             // Green outlined ZunifyG button when on standard update sheet!
             if (!activeZunifyG && info.hasZunifyG && !downloading) {
-                val gMb = if (info.zunifyGSizeBytes > 0L) String.format(" • %.1f MB", info.zunifyGSizeBytes / (1024.0 * 1024.0)) else ""
+                val gMb = if (info.zunifyGSizeBytes > 0L) String.format(Locale.US, " • %.1f MB", info.zunifyGSizeBytes / (1024.0 * 1024.0)) else ""
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

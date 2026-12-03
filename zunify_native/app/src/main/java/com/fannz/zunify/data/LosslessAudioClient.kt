@@ -18,6 +18,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -134,34 +135,42 @@ class LosslessAudioClient(context: Context) {
     ): String? = coroutineScope {
         val query = "$cleanArtist $cleanTitle".trim()
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val hosts = orderedHealthy(apiInstances, preferredApiHost).take(3)
-        if (hosts.isEmpty()) return@coroutineScope null
+        val allHosts = orderedHealthy(apiInstances, preferredApiHost).take(9)
+        if (allHosts.isEmpty()) return@coroutineScope null
 
-        // True first-winner parallel race via CompletableDeferred (never blocks on slow host #1!)
-        val winner = CompletableDeferred<List<JSONObject>?>()
-        val remaining = AtomicInteger(hosts.size)
-        val jobs = hosts.map { host ->
-            launch(Dispatchers.IO) {
-                val (code, raw) = httpGetWithStatus("$host/search/?s=$encoded", 3_000)
-                if (code == -1 || code >= 500) {
-                    markFailed(host)
-                } else if (raw != null) {
-                    val items = extractSearchItems(raw)
-                    if (items.isNotEmpty()) {
-                        preferredApiHost = host
-                        winner.complete(items)
-                        return@launch
+        // Race healthy mirrors in parallel batches of 3 so if top-3 hosts are ISP-blocked/down,
+        // we seamlessly roll over to hosts #4..#9 without hanging playback!
+        var foundItems: List<JSONObject>? = null
+        for (batch in allHosts.chunked(3)) {
+            val winner = CompletableDeferred<List<JSONObject>?>()
+            val remaining = AtomicInteger(batch.size)
+            val jobs = batch.map { host ->
+                launch(Dispatchers.IO) {
+                    val (code, raw) = httpGetWithStatus("$host/search/?s=$encoded", 2_600)
+                    if (code <= -1 || code >= 500) {
+                        markFailed(host)
+                    } else if (raw != null) {
+                        val items = extractSearchItems(raw)
+                        if (items.isNotEmpty()) {
+                            preferredApiHost = host
+                            winner.complete(items)
+                            return@launch
+                        }
                     }
+                    if (remaining.decrementAndGet() == 0) winner.complete(null)
                 }
-                if (remaining.decrementAndGet() == 0) winner.complete(null)
+            }
+
+            val items = withTimeoutOrNull(2_900L) { winner.await() }
+            jobs.forEach { it.cancel() }
+            if (!items.isNullOrEmpty()) {
+                foundItems = items
+                break
             }
         }
+        if (foundItems.isNullOrEmpty()) return@coroutineScope null
 
-        val items = withTimeoutOrNull(3_400L) { winner.await() }
-        jobs.forEach { it.cancel() }
-        if (items.isNullOrEmpty()) return@coroutineScope null
-
-        pickBestMatch(items, cleanTitle, cleanArtist, rawTitle, targetDurationSec)
+        pickBestMatch(foundItems, cleanTitle, cleanArtist, rawTitle, targetDurationSec)
     }
 
     private fun extractSearchItems(raw: String): List<JSONObject> = runCatching {
@@ -258,13 +267,14 @@ class LosslessAudioClient(context: Context) {
     }
 
     private fun fetchStreamForTrackId(trackId: String, preferHiRes: Boolean): ResolvedAudioStream? {
-        val hosts = orderedHealthy(streamInstances, preferredStreamHost).take(3)
+        val hosts = orderedHealthy(streamInstances, preferredStreamHost).take(6)
         val tiers = if (preferHiRes) listOf("HI_RES_LOSSLESS", "LOSSLESS") else listOf("LOSSLESS")
 
         for (quality in tiers) {
             for (host in hosts) {
-                val (code, raw) = httpGetWithStatus("$host/track/?id=$trackId&quality=$quality", 3_200)
-                if (code == -1 || code >= 500) {
+                if (isCoolingDown(host)) continue
+                val (code, raw) = httpGetWithStatus("$host/track/?id=$trackId&quality=$quality", 2_800)
+                if (code <= -1 || code >= 500) {
                     markFailed(host)
                     continue
                 }
@@ -337,7 +347,7 @@ class LosslessAudioClient(context: Context) {
             finalUrl.lowercase().contains(".flac") || aq.contains("LOSSLESS")
         val khz = if (sampleRate >= 1000) {
             if (sampleRate % 1000 == 0) "${sampleRate / 1000}kHz"
-            else String.format("%.1fkHz", sampleRate / 1000.0)
+            else String.format(Locale.US, "%.1fkHz", sampleRate / 1000.0)
         } else "44.1kHz"
         val label = if (isFlac) {
             if (bitDepth >= 24 || sampleRate > 48000 || aq.contains("HI_RES")) {
@@ -411,11 +421,16 @@ class LosslessAudioClient(context: Context) {
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 setRequestProperty("User-Agent", UA)
+                setRequestProperty("Accept", "application/json")
             }
             try {
                 val code = conn.responseCode
                 if (code != 200) return code to null
-                200 to conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val trimmed = body.trimStart()
+                // Reject ISP block / captive portal HTML redirects disguised as HTTP 200!
+                if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return -2 to null
+                200 to body
             } finally {
                 conn.disconnect()
             }

@@ -1115,22 +1115,62 @@ class YtMusicClient {
             out
         }
 
-    private fun initPlaybackTelemetry(data: JSONObject, cpn: String, visitor: String?, userAgent: String) {
+    private fun initPlaybackTelemetry(data: JSONObject, cpn: String, visitor: String?, userAgent: String, clientName: String, itag: Int) {
         val tracking = data.optJSONObject("playbackTracking") ?: return
-        val baseUrl = tracking.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl", "").orEmpty()
-        if (baseUrl.isBlank()) return
+        val pbUrl = tracking.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl", "").orEmpty()
+        val atrUrl = tracking.optJSONObject("atrUrl")?.optString("baseUrl", "").orEmpty()
+        if (pbUrl.isBlank() && atrUrl.isBlank()) return
         bgScope.launch {
-            runCatching {
-                val sep = if (baseUrl.contains("?")) "&" else "?"
-                val pingUrl = "${baseUrl}${sep}cpn=$cpn&ver=2&c=VISIONOS&fmt=140"
-                val conn = (URL(pingUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 4_000
-                    readTimeout = 4_000
-                    setRequestProperty("User-Agent", userAgent)
-                    if (!visitor.isNullOrEmpty()) setRequestProperty("X-Goog-Visitor-Id", visitor)
+            fun ping(baseUrl: String) {
+                if (baseUrl.isBlank()) return
+                runCatching {
+                    val sep = if (baseUrl.contains("?")) "&" else "?"
+                    val pingUrl = "${baseUrl}${sep}cpn=$cpn&ver=2&c=$clientName&fmt=$itag"
+                    val conn = (URL(pingUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 4_000
+                        readTimeout = 4_000
+                        setRequestProperty("User-Agent", userAgent)
+                        if (!visitor.isNullOrEmpty()) setRequestProperty("X-Goog-Visitor-Id", visitor)
+                    }
+                    try { conn.responseCode } finally { conn.disconnect() }
                 }
-                try { conn.responseCode } finally { conn.disconnect() }
+            }
+            ping(pbUrl)
+            ping(atrUrl)
+        }
+    }
+
+    private fun isOpusFormat(f: JSONObject): Boolean {
+        val itag = f.optInt("itag", 0)
+        if (itag == 249 || itag == 250 || itag == 251 || itag == 774) return true
+        val mime = f.optString("mimeType", "").lowercase()
+        return mime.contains("opus") || mime.contains("webm")
+    }
+
+    private fun pickOptimalAudioFormat(formats: List<JSONObject>, tier: AudioQualityTier): JSONObject {
+        val sorted = formats.sortedBy { it.optInt("bitrate", 0) }
+        return when (tier) {
+            AudioQualityTier.LOW -> {
+                // Opus itag 249 (~57kbps) is perceptually much crisper than HE-AAC 139 (~50kbps) at low bitrates
+                sorted.firstOrNull { it.optInt("itag", 0) == 249 }
+                    ?: sorted.firstOrNull { isOpusFormat(it) && it.optInt("bitrate", 0) <= 85_000 }
+                    ?: sorted.first()
+            }
+            AudioQualityTier.STANDARD -> {
+                // Sweet spot: Opus 250 (~75-90k) or 251 (~140k) or AAC 140 (~130k)
+                sorted.firstOrNull { isOpusFormat(it) && (it.optInt("bitrate", 0) / 1000) in 70..145 }
+                    ?: sorted.firstOrNull { (it.optInt("bitrate", 0) / 1000) in 68..145 }
+                    ?: sorted[sorted.size / 2]
+            }
+            else -> {
+                // HIGH: Prefer 256kbps studio (itag 774 Opus / 141 AAC), else prefer Opus 251 (~142-165k) over AAC 140 (~130k)
+                val top = sorted.last()
+                val topKbps = top.optInt("bitrate", 0) / 1000
+                sorted.firstOrNull { it.optInt("itag", 0) == 774 }
+                    ?: sorted.firstOrNull { it.optInt("itag", 0) == 141 }
+                    ?: sorted.lastOrNull { isOpusFormat(it) && (it.optInt("bitrate", 0) / 1000) >= topKbps - 25 }
+                    ?: top
             }
         }
     }
@@ -1208,26 +1248,19 @@ class YtMusicClient {
                 collect(sd.optJSONArray("formats"))
 
                 if (formats.isNotEmpty()) {
-                    formats.sortBy { it.optInt("bitrate", 0) }
-                    val chosen = when (effective) {
-                        AudioQualityTier.LOW -> formats.first()
-                        AudioQualityTier.STANDARD -> formats.firstOrNull {
-                            val k = it.optInt("bitrate", 0) / 1000
-                            k in 68..140
-                        } ?: formats[formats.size / 2]
-                        else -> formats.last()
-                    }
+                    val chosen = pickOptimalAudioFormat(formats, effective)
                     var url = chosen.optString("url", "")
                     if (!url.contains("&cpn=")) url = "$url&cpn=$cpn"
                     val contentLen = chosen.optString("contentLength", "").toLongOrNull() ?: 0L
                     if (contentLen > 0L && !url.contains("&range=")) {
                         url = "$url&range=0-$contentLen"
                     }
-                    initPlaybackTelemetry(data, cpn, visitor, profile.userAgent)
+                    val itag = chosen.optInt("itag", 140)
+                    initPlaybackTelemetry(data, cpn, visitor, profile.userAgent, profile.name, itag)
 
                     val kbps = (chosen.optInt("bitrate", 128_000) / 1000).coerceAtLeast(32)
                     val mime = chosen.optString("mimeType", "audio/mp4").substringBefore(";")
-                    val isOpus = mime.contains("webm", true) || mime.contains("opus", true)
+                    val isOpus = isOpusFormat(chosen)
                     val resolved = ResolvedAudioStream(
                         url = url,
                         hlsFallbackUrl = hlsUrl,
@@ -1243,7 +1276,7 @@ class YtMusicClient {
                     }
                     return@withContext resolved
                 } else if (hlsUrl != null) {
-                    initPlaybackTelemetry(data, cpn, visitor, profile.userAgent)
+                    initPlaybackTelemetry(data, cpn, visitor, profile.userAgent, profile.name, 140)
                     val resolved = ResolvedAudioStream(
                         url = hlsUrl,
                         hlsFallbackUrl = hlsUrl,

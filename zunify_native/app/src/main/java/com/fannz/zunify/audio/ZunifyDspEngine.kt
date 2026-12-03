@@ -196,6 +196,7 @@ class ZunifyDspEngine(
         prefs.loudnessNormEnabled = enabled
         prefs.loudnessGainMb = loudnessGainState
         applyLoudness()
+        syncDynamicsMasterEnabled()
         emitState()
     }
 
@@ -409,7 +410,9 @@ class ZunifyDspEngine(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
         val dp = dynamicsProcessing ?: return
         runCatching {
-            dp.enabled = (useDynamicsForEq && eqEnabledState) || abs(stereoBalanceState) >= 0.015f
+            // Keep transparent -0.5 dB soft Limiter active whenever EQ/BassBoost or Loudness is on
+            // (preEq stays disabled when hardware Equalizer is active, so EQ is never doubled while clipping is eliminated!)
+            dp.enabled = eqEnabledState || loudnessEnabledState || abs(stereoBalanceState) >= 0.015f
         }
     }
 

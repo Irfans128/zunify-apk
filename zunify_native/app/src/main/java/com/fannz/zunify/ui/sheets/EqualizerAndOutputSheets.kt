@@ -42,6 +42,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -78,6 +79,7 @@ import com.fannz.zunify.ui.components.ZunifyIconButton
 import com.fannz.zunify.ui.components.ZunifyPillButton
 import com.fannz.zunify.ui.theme.LocalZunifyColors
 import com.fannz.zunify.ui.theme.ZunifySurface
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -112,7 +114,11 @@ fun EqualizerBottomSheet(
     val activePresetObj = remember(dsp.presetName) { EqPresets.findByName(dsp.presetName) }
     val isModified = dsp.eqEnabled || dsp.bandsMb.any { it != 0 } || dsp.bassBoost > 0 || dsp.virtualizer > 0 || abs(dsp.stereoBalance) > 0.02f
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -204,7 +210,7 @@ fun EqualizerBottomSheet(
                                     .padding(horizontal = 5.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = String.format("%+.1f", dbVal),
+                                    text = String.format(Locale.US, "%+.1f", dbVal),
                                     color = if (dsp.eqEnabled) Color.White else Color(0xFF838A9C),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Black
@@ -478,7 +484,11 @@ fun AudioOutputBottomSheet(
         else -> "Speaker Bawaan HP"
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

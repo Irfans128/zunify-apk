@@ -79,6 +79,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -88,6 +89,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -127,6 +129,7 @@ import com.fannz.zunify.ui.theme.ZunifySurface
 import com.fannz.zunify.ui.theme.brutalHardShadow
 import com.fannz.zunify.ui.theme.liquidOpticalRim
 import kotlinx.coroutines.delay
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -202,6 +205,8 @@ fun NowPlayingScreen(
     val dragProgress = (dragOffsetY / 360f).coerceIn(0f, 1f)
     val dragCorner = (dragProgress * 28f).dp
 
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -230,7 +235,7 @@ fun NowPlayingScreen(
                         .pointerInput(Unit) {
                             detectVerticalDragGestures(
                                 onDragEnd = {
-                                    if (dragOffsetY > 110f) onDismiss()
+                                    if (dragOffsetY > 110f) latestOnDismiss()
                                     dragOffsetY = 0f
                                 },
                                 onDragCancel = { dragOffsetY = 0f },
@@ -1054,7 +1059,11 @@ private fun LyricsSettingsSheet(app: ZunifyApp, onDismiss: () -> Unit) {
     val lyr by app.lyricsEngine.state.collectAsState()
     val ts by app.themeController.state.collectAsState()
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1083,7 +1092,7 @@ private fun LyricsSettingsSheet(app: ZunifyApp, onDismiss: () -> Unit) {
             }
 
             Column {
-                val secStr = String.format("%+.2fs", lyr.syncOffsetMs / 1000f)
+                val secStr = String.format(Locale.US, "%+.2fs", lyr.syncOffsetMs / 1000f)
                 Text("Sinkronisasi Waktu ($secStr)", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1102,7 +1111,11 @@ private fun TempoPitchStudioSheet(app: ZunifyApp, onDismiss: () -> Unit) {
     val c = LocalZunifyColors.current
     val pb by app.playback.state.collectAsState()
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1121,7 +1134,7 @@ private fun TempoPitchStudioSheet(app: ZunifyApp, onDismiss: () -> Unit) {
                 }
             }
             Column {
-                Text("Kecepatan Tempo (${String.format("%.2fx", pb.playbackSpeed)})", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("Kecepatan Tempo (${String.format(Locale.US, "%.2fx", pb.playbackSpeed)})", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Slider(
                     value = pb.playbackSpeed,
                     onValueChange = { app.playback.setPlaybackSpeedAndPitch(it, pb.playbackPitch, "custom") },
@@ -1129,7 +1142,7 @@ private fun TempoPitchStudioSheet(app: ZunifyApp, onDismiss: () -> Unit) {
                 )
             }
             Column {
-                Text("Nada / Pitch (${String.format("%.2fx", pb.playbackPitch)})", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("Nada / Pitch (${String.format(Locale.US, "%.2fx", pb.playbackPitch)})", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Slider(
                     value = pb.playbackPitch,
                     onValueChange = { app.playback.setPlaybackSpeedAndPitch(pb.playbackSpeed, it, "custom") },
@@ -1153,7 +1166,11 @@ private fun SleepTimerBottomSheet(app: ZunifyApp, onDismiss: () -> Unit) {
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1220,7 +1237,11 @@ private fun QueueBottomSheet(app: ZunifyApp, onDismiss: () -> Unit) {
     val c = LocalZunifyColors.current
     val pb by app.playback.state.collectAsState()
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1328,7 +1349,11 @@ private fun PlayerToolsBottomSheet(
     val lib by app.library.state.collectAsState()
     val isDl = lib.isDownloaded(song.videoId)
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.sheetBg
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

@@ -272,7 +272,8 @@ class SmartAudioCache(
                     val buf = ByteArray(16_384)
                     while (true) {
                         val read = input.read(buf)
-                        if (read <= 0) break
+                        if (read < 0) break
+                        if (read == 0) continue
                         received += read
                         if (received > maxBytes) return false
                         out.write(buf, 0, read)

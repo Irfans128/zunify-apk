@@ -285,14 +285,15 @@ class LyricsEngine(
         dedup.values.toList()
     }
 
-    // --- Source 1: Apple Music Studio TTML ---
+    // --- Source 1: Apple Music Studio TTML (boidu.dev live primary + binimum fallback) ---
     private fun fetchAppleMusicTtml(title: String, artist: String, durSec: Int): SyncedLyrics? {
         val qT = URLEncoder.encode(title, "UTF-8")
         val qA = URLEncoder.encode(artist, "UTF-8")
-        val durParam = if (durSec > 20) "&duration=$durSec" else ""
+        val durParam = if (durSec > 20) "&d=$durSec" else ""
+        val durLongParam = if (durSec > 20) "&duration=$durSec" else ""
         val urls = listOf(
-            "https://lyricsplus.prjktla.workers.dev/v2/lyrics/get?title=$qT&artist=$qA$durParam&source=apple",
-            "https://lyricsplus-seven.vercel.app/v2/lyrics/get?title=$qT&artist=$qA$durParam&source=apple"
+            "https://lyrics-api.boidu.dev/getLyrics?s=$qT&a=$qA$durParam",
+            "https://lyricsplus.binimum.org/v2/lyrics/get?title=$qT&artist=$qA$durLongParam&source=apple"
         )
         for (url in urls) {
             val body = httpGet(url, 3_800) ?: continue
@@ -302,14 +303,13 @@ class LyricsEngine(
         return null
     }
 
-    // --- Source 2: LyricsPlus ---
+    // --- Source 2: LyricsPlus (binimum.org live primary) ---
     private fun fetchLyricsPlus(title: String, artist: String, durSec: Int): SyncedLyrics? {
         val qT = URLEncoder.encode(title, "UTF-8")
         val qA = URLEncoder.encode(artist, "UTF-8")
         val durParam = if (durSec > 20) "&duration=$durSec" else ""
         val urls = listOf(
-            "https://lyricsplus.prjktla.workers.dev/v2/lyrics/get?title=$qT&artist=$qA$durParam",
-            "https://lyricsplus.atomix.one/v2/lyrics/get?title=$qT&artist=$qA$durParam"
+            "https://lyricsplus.binimum.org/v2/lyrics/get?title=$qT&artist=$qA$durParam"
         )
         for (url in urls) {
             val body = httpGet(url, 3_800) ?: continue
@@ -324,7 +324,8 @@ class LyricsEngine(
         if (trimmed.startsWith("<")) return parseTtmlXml(trimmed, sourceLabel)
 
         val root = JSONObject(trimmed)
-        val ttml = root.optString("ttml", "").ifBlank { root.optString("lyrics", "") }
+        val ttml = (if (!root.isNull("ttml")) root.optString("ttml", "") else "")
+            .ifBlank { if (!root.isNull("lyrics") && root.opt("lyrics") is String) root.optString("lyrics", "") else "" }
         if (ttml.trim().startsWith("<")) return parseTtmlXml(ttml, sourceLabel)
 
         val arr = root.optJSONArray("lyrics") ?: return null
@@ -803,6 +804,9 @@ class LyricsEngine(
         (0 until arr.length()).map { arr.optJSONObject(it)?.optString("words", "").orEmpty() }
     }.getOrNull()
 
+    private fun JSONArray.safeString(idx: Int): String =
+        if (idx in 0 until length() && !isNull(idx)) optString(idx, "") else ""
+
     private fun translateChunkToIndo(text: String): String? {
         // Server 1: Google Translate GTX via POST form-encoded
         runCatching {
@@ -817,7 +821,7 @@ class LyricsEngine(
                 if (outer != null) {
                     val sb = StringBuilder()
                     for (i in 0 until outer.length()) {
-                        sb.append(outer.optJSONArray(i)?.optString(0, "") ?: "")
+                        sb.append(outer.optJSONArray(i)?.safeString(0) ?: "")
                     }
                     if (sb.isNotBlank()) return sb.toString()
                 }
@@ -835,19 +839,20 @@ class LyricsEngine(
                 val arr = JSONArray(raw)
                 val first = arr.opt(0)
                 val out = when (first) {
-                    is JSONArray -> first.optString(0, "")
+                    is JSONArray -> first.safeString(0)
                     is String -> first
                     else -> ""
                 }
                 if (out.isNotBlank()) return out
             }
         }
-        // Server 3: Lingva mirror
+        // Server 3: Lingva mirror (lingva.lunar.icu)
         runCatching {
             val enc = URLEncoder.encode(text, "UTF-8").replace("+", "%20")
-            val raw = httpGet("https://lingva.ml/api/v1/auto/id/$enc", 4_500)
+            val raw = httpGet("https://lingva.lunar.icu/api/v1/auto/id/$enc", 4_500)
             if (raw != null) {
-                val tr = JSONObject(raw).optString("translation", "")
+                val obj = JSONObject(raw)
+                val tr = if (!obj.isNull("translation")) obj.optString("translation", "") else ""
                 if (tr.isNotBlank()) return tr
             }
         }
@@ -857,7 +862,8 @@ class LyricsEngine(
                 val enc = URLEncoder.encode(text, "UTF-8")
                 val raw = httpGet("https://api.mymemory.translated.net/get?q=$enc&langpair=autodetect|id", 4_500)
                 if (raw != null) {
-                    val tr = JSONObject(raw).optJSONObject("responseData")?.optString("translatedText", "").orEmpty()
+                    val rd = JSONObject(raw).optJSONObject("responseData")
+                    val tr = if (rd != null && !rd.isNull("translatedText")) rd.optString("translatedText", "") else ""
                     if (tr.isNotBlank() && !tr.contains("MYMEMORY WARNING", true)) return tr
                 }
             }
@@ -901,8 +907,8 @@ class LyricsEngine(
         val sb = StringBuilder()
         for (i in 0 until outer.length()) {
             val row = outer.optJSONArray(i) ?: continue
-            // dt=rm places source transliteration at index 3 (or 2)
-            val rm = row.optString(3, "").ifBlank { row.optString(2, "") }
+            // dt=rm places source transliteration at index 3 (or 2); safeString prevents Android JSONObject.NULL -> "null"!
+            val rm = row.safeString(3).ifBlank { row.safeString(2) }
             if (rm.isNotBlank()) {
                 if (sb.isNotEmpty()) sb.append(' ')
                 sb.append(rm.trim())

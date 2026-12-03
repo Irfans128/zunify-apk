@@ -691,8 +691,14 @@ class PlaybackController(
 
     // --- Quality & Pro Audio Settings ---
     fun setQualityTier(tier: AudioQualityTier) {
+        val prev = _state.value.qualityTier
         prefs.audioQualityTier = tier
         _state.value = _state.value.copy(qualityTier = tier)
+        val song = _state.value.currentSong
+        if (prev != tier && song != null && !_state.value.offlineMode && exoPlayer.isPlaying) {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(_positionMs.value)
+            loadAndPlayInternal(song, pos, forceRefresh = false)
+        }
     }
 
     fun setCrossfadeSeconds(sec: Int) {
@@ -707,8 +713,16 @@ class PlaybackController(
     }
 
     fun setHiRes24Bit(enabled: Boolean) {
+        val prev = _state.value.hiRes24Bit
         prefs.hiRes24BitEnabled = enabled
         _state.value = _state.value.copy(hiRes24Bit = enabled)
+        val song = _state.value.currentSong
+        if (prev != enabled && _state.value.qualityTier == AudioQualityTier.LOSSLESS &&
+            song != null && !_state.value.offlineMode && exoPlayer.isPlaying
+        ) {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(_positionMs.value)
+            loadAndPlayInternal(song, pos, forceRefresh = false)
+        }
     }
 
     fun setAutoplayEnabled(enabled: Boolean) {
@@ -1057,6 +1071,7 @@ class PlaybackController(
             val tier = effectiveQualityTier()
             if (st.qualityTier == AudioQualityTier.LOSSLESS) {
                 lossless.resolveLossless(nextSong, preferHiRes = st.hiRes24Bit)
+                    ?: ytMusic.resolveStream(nextSong.videoId, qualityTier = AudioQualityTier.HIGH, forceRefresh = false)
             } else {
                 ytMusic.resolveStream(nextSong.videoId, qualityTier = tier, forceRefresh = false)
             }

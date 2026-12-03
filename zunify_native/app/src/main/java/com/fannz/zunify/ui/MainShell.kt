@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -382,10 +383,15 @@ private fun TabKeepAliveSlot(
 ) {
     if (!mounted) return
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(if (active) 1f else 0f)
-            .alpha(if (active) 1f else 0f)
+        modifier = if (active) {
+            Modifier.fillMaxSize().zIndex(1f)
+        } else {
+            // Keeps composition & scroll/search state 100% alive with ZERO GPU overdraw and ZERO touch bleed!
+            Modifier.zIndex(0f).layout { measurable, constraints ->
+                measurable.measure(constraints)
+                layout(0, 0) {}
+            }
+        }
     ) {
         content()
     }
