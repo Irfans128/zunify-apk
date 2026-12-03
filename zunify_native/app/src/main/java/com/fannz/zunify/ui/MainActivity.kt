@@ -5,60 +5,78 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.fannz.zunify.ZunifyApp
-import com.fannz.zunify.model.AppInfo
+import com.fannz.zunify.system.ZunifyFcmHelper
+import com.fannz.zunify.ui.theme.ZunifyTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-        )
         super.onCreate(savedInstanceState)
         val app = ZunifyApp.get(this)
+        ZunifyFcmHelper.initAndSubscribe(this)
 
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                val net by app.networkMonitor.info.collectAsState()
-                val out by app.audioOutput.state.collectAsState()
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFF07090F))
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "Zunify v${AppInfo.VERSION} Native",
-                        color = Color.White,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Black
+            val themeState by app.themeController.state.collectAsState()
+            val colors = app.themeController.resolveColors(themeState)
+            val currentSong by rememberCurrentSong(app)
+
+            // Dynamically switch system bar icons (dark icons on light silver/cream canvas, light icons on dark canvas)
+            LaunchedEffect(colors.isLightCanvas) {
+                if (colors.isLightCanvas) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT
+                        ),
+                        navigationBarStyle = SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT
+                        )
                     )
-                    Text(
-                        text = "Kotlin + Jetpack Compose + Media3 • ${net.label} • ${out.activeDeviceName}",
-                        color = Color(0xFF94A3B8),
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(top = 8.dp)
+                } else {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                     )
                 }
             }
+
+            // Auto-extract dynamic album artwork palette & load synced lyrics when song changes
+            LaunchedEffect(currentSong?.videoId) {
+                val song = currentSong
+                if (song != null) {
+                    app.themeController.extractPaletteFromUrl(song.highResArtUrl)
+                    app.lyricsEngine.loadForSong(song)
+                }
+            }
+
+            // Collect positionMs directly in a coroutine (ZERO root UI recomposition on 160ms ticks!)
+            LaunchedEffect(Unit) {
+                app.playback.positionMs.collect { ms ->
+                    app.lyricsEngine.updatePlaybackPosition(ms)
+                }
+            }
+
+            ZunifyTheme(colors = colors) {
+                ZunifyRootShell(app = app)
+            }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        val app = ZunifyApp.get(this)
+        app.audioOutput.refresh()
+        app.networkMonitor.refresh()
+        app.dspEngine.refreshStatus()
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun rememberCurrentSong(app: ZunifyApp): androidx.compose.runtime.State<com.fannz.zunify.model.Song?> {
+    val pb by app.playback.state.collectAsState()
+    return androidx.compose.runtime.rememberUpdatedState(pb.currentSong)
 }

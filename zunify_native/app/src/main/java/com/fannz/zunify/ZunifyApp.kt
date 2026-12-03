@@ -5,7 +5,9 @@ import android.content.Context
 import com.fannz.zunify.audio.AudioOutputManager
 import com.fannz.zunify.audio.PlaybackController
 import com.fannz.zunify.audio.ZunifyDspEngine
+import com.fannz.zunify.data.LibraryRepository
 import com.fannz.zunify.data.LosslessAudioClient
+import com.fannz.zunify.data.LyricsEngine
 import com.fannz.zunify.data.NetworkMonitor
 import com.fannz.zunify.data.RapotDatabase
 import com.fannz.zunify.data.SmartAudioCache
@@ -16,12 +18,13 @@ import com.fannz.zunify.model.Song
 import com.fannz.zunify.system.ApkUpdateService
 import com.fannz.zunify.system.VoiceSearchManager
 import com.fannz.zunify.system.ZunifyFcmHelper
+import com.fannz.zunify.ui.theme.ThemeStateController
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Clean Lightweight Application Container for Zunify v3.0.0 Native (Zero Hilt/DI reflection overhead!).
+ * Clean Lightweight Application Container for Zunify v3.0.0 Native (Zero DI reflection overhead).
  */
 class ZunifyApp : Application() {
 
@@ -38,6 +41,12 @@ class ZunifyApp : Application() {
     lateinit var smartCache: SmartAudioCache
         private set
     lateinit var spotifyImporter: SpotifyImporter
+        private set
+    lateinit var lyricsEngine: LyricsEngine
+        private set
+    lateinit var library: LibraryRepository
+        private set
+    lateinit var themeController: ThemeStateController
         private set
     lateinit var dspEngine: ZunifyDspEngine
         private set
@@ -63,6 +72,9 @@ class ZunifyApp : Application() {
         lossless = LosslessAudioClient(this)
         smartCache = SmartAudioCache(this, prefs)
         spotifyImporter = SpotifyImporter(ytMusic)
+        lyricsEngine = LyricsEngine(prefs)
+        library = LibraryRepository(prefs, ytMusic, smartCache, spotifyImporter)
+        themeController = ThemeStateController(this, prefs)
         dspEngine = ZunifyDspEngine(this, prefs)
         audioOutput = AudioOutputManager(this)
         voiceSearch = VoiceSearchManager(this)
