@@ -1,5 +1,6 @@
 package com.fannz.zunify.system
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -49,10 +50,22 @@ object ZunifyFcmHelper {
                     enableVibration(true)
                     vibrationPattern = longArrayOf(0, 240, 120, 240)
                     enableLights(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
                 nm.createNotificationChannel(ch)
             }
         }
+    }
+
+    private fun decodeScaledBitmap(bytes: ByteArray, maxDim: Int = 1024): Bitmap? {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        var sample = 1
+        while (opts.outWidth / sample > maxDim || opts.outHeight / sample > maxDim) {
+            sample *= 2
+        }
+        val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decOpts)
     }
 
     private fun downloadBitmap(url: String): Bitmap? {
@@ -62,33 +75,46 @@ object ZunifyFcmHelper {
                 requestMethod = "GET"
                 connectTimeout = 8_000
                 readTimeout = 8_000
+                instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "Zunify-FCM")
             }
             try {
                 if (conn.responseCode != 200) return null
                 val bytes = conn.inputStream.use { it.readBytes() }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                decodeScaledBitmap(bytes, 1024)
             } finally {
                 conn.disconnect()
             }
         }.getOrNull()
     }
 
-    fun postNotification(context: Context, title: String, body: String, imageUrl: String = "") {
+    fun postNotification(
+        context: Context,
+        title: String,
+        body: String,
+        imageUrl: String = "",
+        localBitmap: Bitmap? = null,
+        notificationId: Int = (System.currentTimeMillis() % 100_000L).toInt()
+    ) {
         ensureChannel(context)
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
-        val pi = PendingIntent.getActivity(context, 7001, launchIntent, piFlags)
+        val pi = PendingIntent.getActivity(context, notificationId, launchIntent, piFlags)
 
-        val bmp = downloadBitmap(imageUrl)
+        val bmp = localBitmap ?: downloadBitmap(imageUrl)
+        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_zunify)
             .setContentTitle(title.ifBlank { "Zunify" })
             .setContentText(body)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setSound(soundUri)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(pi)
 
@@ -98,6 +124,7 @@ object ZunifyFcmHelper {
                     NotificationCompat.BigPictureStyle()
                         .bigPicture(bmp)
                         .bigLargeIcon(null as Bitmap?)
+                        .setBigContentTitle(title.ifBlank { "Zunify" })
                         .setSummaryText(body)
                 )
         } else {
@@ -105,8 +132,23 @@ object ZunifyFcmHelper {
         }
 
         runCatching {
-            NotificationManagerCompat.from(context).notify((System.currentTimeMillis() % 100_000L).toInt(), builder.build())
+            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
         }
+    }
+
+    fun postZidnyBirthdayNotification(context: Context) {
+        val bmp = runCatching {
+            context.assets.open("images/zidny_notif_banner.jpg").use { stream ->
+                decodeScaledBitmap(stream.readBytes(), 1024)
+            }
+        }.getOrNull()
+        postNotification(
+            context = context,
+            title = "🎉 Selamat Ulang Tahun, Zidny!",
+            body = "Spesial 10 Desember 2026 — Barakallahu fi umrik Zidny! Nikmati rilis spesial Zunify v3.0.0.",
+            localBitmap = bmp,
+            notificationId = 10122026
+        )
     }
 }
 
@@ -120,7 +162,10 @@ class ZunifyFcmService : FirebaseMessagingService() {
         super.onMessageReceived(message)
         val title = message.notification?.title ?: message.data["title"] ?: "Zunify"
         val body = message.notification?.body ?: message.data["body"] ?: ""
-        val imageUrl = message.notification?.imageUrl?.toString() ?: message.data["imageUrl"] ?: ""
+        val imageUrl = message.notification?.imageUrl?.toString()
+            ?: message.data["image"]
+            ?: message.data["imageUrl"]
+            ?: ""
         if (body.isNotBlank() || title.isNotBlank()) {
             ZunifyFcmHelper.postNotification(applicationContext, title, body, imageUrl)
         }

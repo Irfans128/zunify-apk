@@ -3,15 +3,20 @@ package com.fannz.zunify.data
 import com.fannz.zunify.model.Playlist
 import com.fannz.zunify.model.Song
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Serverless Spotify Public Playlist Importer (reads Spotify Embed JSON without OAuth/login)
- * and resolves every track cleanly onto YouTube Music.
+ * Serverless Public Playlist Importer supporting BOTH:
+ * - Spotify public playlists (reads Spotify Embed JSON cleanly without OAuth/login, no 80-track cap, parallel batch resolution)
+ * - YouTube / YouTube Music public playlists (direct InnerTube browse `VL<listId>`)
  */
 class SpotifyImporter(private val ytMusic: YtMusicClient) {
 
@@ -21,7 +26,20 @@ class SpotifyImporter(private val ytMusic: YtMusicClient) {
         rawUrl: String,
         onProgress: (ImportProgress) -> Unit = {}
     ): Playlist? = withContext(Dispatchers.IO) {
-        val playlistId = PLAYLIST_ID_RE.find(rawUrl.trim())?.groupValues?.getOrNull(1)
+        val url = rawUrl.trim()
+        if (url.isEmpty()) return@withContext null
+
+        // 1. YouTube / YouTube Music Playlist URL
+        val ytListId = YT_LIST_RE.find(url)?.groupValues?.getOrNull(1)
+        if (!ytListId.isNullOrBlank()) {
+            withContext(Dispatchers.Main) { onProgress(ImportProgress("Memuat playlist YouTube...", 0, 1)) }
+            val result = ytMusic.getYoutubePlaylist(ytListId) ?: return@withContext null
+            withContext(Dispatchers.Main) { onProgress(ImportProgress(result.name, result.songs.size, result.songs.size.coerceAtLeast(1))) }
+            return@withContext result
+        }
+
+        // 2. Spotify Public Playlist URL
+        val playlistId = SPOTIFY_ID_RE.find(url)?.groupValues?.getOrNull(1)
             ?: return@withContext null
 
         val embedHtml = fetchUrl("https://open.spotify.com/embed/playlist/$playlistId")
@@ -41,21 +59,40 @@ class SpotifyImporter(private val ytMusic: YtMusicClient) {
         val coverUrl = entity.optJSONObject("visualIdentity")
             ?.optJSONArray("image")?.optJSONObject(0)?.optString("url", "")
             ?.ifBlank { null }
-            ?: entity.optString("coverArt", "").ifBlank { null }
+            ?: entity.optJSONObject("coverArt")
+                ?.optJSONArray("sources")?.optJSONObject(0)?.optString("url", "")
+                ?.ifBlank { null }
 
         val trackList = entity.optJSONArray("trackList") ?: return@withContext null
-        val total = minOf(trackList.length(), 80)
+        val rawItems = (0 until trackList.length()).mapNotNull { i ->
+            val item = trackList.optJSONObject(i) ?: return@mapNotNull null
+            val title = item.optString("title", "").replace('\u00A0', ' ').trim()
+            val subtitle = item.optString("subtitle", "").replace('\u00A0', ' ').trim()
+            if (title.isEmpty()) null else (title to subtitle)
+        }
+        if (rawItems.isEmpty()) return@withContext null
+
+        val total = rawItems.size
+        val doneCounter = AtomicInteger(0)
+        withContext(Dispatchers.Main) { onProgress(ImportProgress(name, 0, total)) }
+
+        // Resolve in parallel batches of 6 (6x faster than serial!)
         val resolvedSongs = ArrayList<Song>(total)
-
-        for (i in 0 until total) {
-            val item = trackList.optJSONObject(i) ?: continue
-            val title = item.optString("title", "").trim()
-            val subtitle = item.optString("subtitle", "").trim()
-            if (title.isEmpty()) continue
-
-            onProgress(ImportProgress(name, i + 1, total))
-            val match = ytMusic.searchSongs("$title $subtitle", 2).firstOrNull()
-            if (match != null) resolvedSongs.add(match)
+        val seenIds = HashSet<String>()
+        for (chunk in rawItems.chunked(6)) {
+            val batchResults = coroutineScope {
+                chunk.map { (title, subtitle) ->
+                    async(Dispatchers.IO) {
+                        val match = ytMusic.searchSongs("$title $subtitle", 3).firstOrNull()
+                        val d = doneCounter.incrementAndGet()
+                        withContext(Dispatchers.Main) { onProgress(ImportProgress(name, d, total)) }
+                        match
+                    }
+                }.awaitAll()
+            }
+            for (s in batchResults) {
+                if (s != null && seenIds.add(s.videoId)) resolvedSongs.add(s)
+            }
         }
 
         if (resolvedSongs.isEmpty()) return@withContext null
@@ -64,6 +101,7 @@ class SpotifyImporter(private val ytMusic: YtMusicClient) {
             name = name,
             description = "Diimpor dari Spotify (${resolvedSongs.size} lagu)",
             coverUrl = coverUrl ?: resolvedSongs.firstOrNull()?.highResArtUrl,
+            origin = "spotify",
             songs = resolvedSongs
         )
     }
@@ -73,6 +111,7 @@ class SpotifyImporter(private val ytMusic: YtMusicClient) {
             requestMethod = "GET"
             connectTimeout = 10_000
             readTimeout = 10_000
+            instanceFollowRedirects = true
             setRequestProperty(
                 "User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"
@@ -87,7 +126,8 @@ class SpotifyImporter(private val ytMusic: YtMusicClient) {
     }.getOrNull()
 
     companion object {
-        private val PLAYLIST_ID_RE = Regex("spotify\\.com/(?:embed/)?playlist/([A-Za-z0-9]+)")
+        private val SPOTIFY_ID_RE = Regex("spotify\\.com/(?:intl-[a-z]{2}/)?(?:embed/)?playlist/([A-Za-z0-9]+)")
+        private val YT_LIST_RE = Regex("(?:youtube\\.com|youtu\\.be).*?[?&]list=([A-Za-z0-9_-]+)")
         private val NEXT_DATA_RE = Regex(
             "<script[^>]+id=\"__NEXT_DATA__\"[^>]*>(.*?)</script>",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)

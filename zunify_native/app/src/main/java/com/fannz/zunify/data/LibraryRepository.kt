@@ -6,22 +6,28 @@ import com.fannz.zunify.model.Song
 import com.fannz.zunify.model.TasteArtistSeed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Clean reactive Library State Repository (Profile, Onboarding, Taste Seeds,
- * Favorites, Playlists, Search History, Offline Downloads & Spotify Importer).
+ * Thread-safe reactive Library Repository (Profile, Onboarding, Taste Seeds,
+ * Favorites, Playlists, Search History, Offline Downloads with Lossless FLAC & Lyrics caching,
+ * & Spotify/YouTube Playlist Importer).
  */
 class LibraryRepository(
     private val prefs: ZunifyPrefs,
     private val ytMusic: YtMusicClient,
+    private val lossless: LosslessAudioClient,
     private val smartCache: SmartAudioCache,
-    private val spotifyImporter: SpotifyImporter
+    private val spotifyImporter: SpotifyImporter,
+    private val lyricsEngine: LyricsEngine
 ) {
     data class LibraryUiState(
         val username: String = "Fannz",
@@ -40,9 +46,12 @@ class LibraryRepository(
         val hasTasteSeeds: Boolean get() = tasteSeedArtists.isNotEmpty() || tasteSeedSongs.isNotEmpty()
         fun isFavorite(videoId: String): Boolean = favorites.any { it.videoId == videoId }
         fun isDownloaded(videoId: String): Boolean = downloadedSongs.any { it.videoId == videoId }
+        fun isPlaylistFullyDownloaded(playlist: Playlist): Boolean =
+            playlist.songs.isNotEmpty() && playlist.songs.all { isDownloaded(it.videoId) }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val playlistDownloadJobs = ConcurrentHashMap<String, Job>()
 
     private val _state = MutableStateFlow(
         LibraryUiState(
@@ -52,7 +61,10 @@ class LibraryRepository(
             tasteSeedArtists = prefs.loadTasteArtists(),
             tasteSeedSongs = prefs.loadTasteSongs(),
             favorites = prefs.loadFavorites(),
-            downloadedSongs = prefs.loadDownloaded().filter { smartCache.getOfflineFile(it.videoId) != null },
+            downloadedSongs = prefs.loadDownloaded().mapNotNull { song ->
+                val f = smartCache.getOfflineFile(song.videoId, song.localFilePath)
+                if (f != null) song.copy(localFilePath = f.absolutePath) else null
+            },
             playlists = sortPlaylists(prefs.loadPlaylists()),
             searchHistory = prefs.loadSearchHistory()
         )
@@ -63,30 +75,32 @@ class LibraryRepository(
         val clean = name.trim().ifEmpty { "Fannz" }
         prefs.username = clean
         prefs.hasCompletedOnboarding = true
-        _state.value = _state.value.copy(username = clean, hasCompletedOnboarding = true)
+        _state.update { it.copy(username = clean, hasCompletedOnboarding = true) }
     }
 
     fun updateUsername(name: String) {
         val clean = name.trim().ifEmpty { "Fannz" }
         prefs.username = clean
-        _state.value = _state.value.copy(username = clean)
+        _state.update { it.copy(username = clean) }
     }
 
     fun saveTastePreferences(artists: List<TasteArtistSeed>, songs: List<Song>) {
         prefs.saveTasteArtists(artists)
         prefs.saveTasteSongs(songs)
         prefs.hasCompletedTasteSetup = true
-        _state.value = _state.value.copy(
-            tasteSeedArtists = artists,
-            tasteSeedSongs = songs,
-            hasCompletedTasteSetup = true,
-            tasteVersion = _state.value.tasteVersion + 1
-        )
+        _state.update {
+            it.copy(
+                tasteSeedArtists = artists,
+                tasteSeedSongs = songs,
+                hasCompletedTasteSetup = true,
+                tasteVersion = it.tasteVersion + 1
+            )
+        }
     }
 
     fun skipTasteSetup() {
         prefs.hasCompletedTasteSetup = true
-        _state.value = _state.value.copy(hasCompletedTasteSetup = true)
+        _state.update { it.copy(hasCompletedTasteSetup = true) }
     }
 
     fun toggleFavorite(song: Song) {
@@ -97,19 +111,24 @@ class LibraryRepository(
             listOf(song) + cur
         }
         prefs.saveFavorites(next)
-        _state.value = _state.value.copy(favorites = next)
+        _state.update { it.copy(favorites = next) }
     }
 
-    fun createPlaylist(name: String, initialSong: Song? = null): Playlist {
+    fun createPlaylist(
+        name: String,
+        initialSong: Song? = null,
+        description: String = ""
+    ): Playlist {
         val pl = Playlist(
             id = "pl_${UUID.randomUUID().toString().take(8)}",
             name = name.trim().ifEmpty { "Playlist Baru" },
+            description = description.trim(),
             coverUrl = initialSong?.highResArtUrl,
             songs = if (initialSong != null) listOf(initialSong) else emptyList()
         )
         val next = sortPlaylists(listOf(pl) + _state.value.playlists)
         prefs.savePlaylists(next)
-        _state.value = _state.value.copy(playlists = next)
+        _state.update { it.copy(playlists = next) }
         return pl
     }
 
@@ -118,13 +137,14 @@ class LibraryRepository(
         if (clean.isEmpty()) return
         val next = _state.value.playlists.map { if (it.id == id) it.copy(name = clean) else it }
         prefs.savePlaylists(next)
-        _state.value = _state.value.copy(playlists = next)
+        _state.update { it.copy(playlists = next) }
     }
 
     fun deletePlaylist(id: String) {
+        cancelPlaylistDownload(id)
         val next = _state.value.playlists.filterNot { it.id == id }
         prefs.savePlaylists(next)
-        _state.value = _state.value.copy(playlists = next)
+        _state.update { it.copy(playlists = next) }
     }
 
     fun togglePinPlaylist(id: String) {
@@ -132,7 +152,7 @@ class LibraryRepository(
             _state.value.playlists.map { if (it.id == id) it.copy(isPinned = !it.isPinned) else it }
         )
         prefs.savePlaylists(next)
-        _state.value = _state.value.copy(playlists = next)
+        _state.update { it.copy(playlists = next) }
     }
 
     fun addSongToPlaylist(playlistId: String, song: Song) {
@@ -145,7 +165,7 @@ class LibraryRepository(
             } else pl
         }
         prefs.savePlaylists(next)
-        _state.value = _state.value.copy(playlists = next)
+        _state.update { it.copy(playlists = next) }
     }
 
     fun removeSongFromPlaylist(playlistId: String, videoId: String) {
@@ -154,7 +174,7 @@ class LibraryRepository(
             else pl
         }
         prefs.savePlaylists(next)
-        _state.value = _state.value.copy(playlists = next)
+        _state.update { it.copy(playlists = next) }
     }
 
     fun addSearchHistory(query: String) {
@@ -162,84 +182,110 @@ class LibraryRepository(
         if (clean.isEmpty()) return
         val next = (listOf(clean) + _state.value.searchHistory.filterNot { it.equals(clean, true) }).take(20)
         prefs.saveSearchHistory(next)
-        _state.value = _state.value.copy(searchHistory = next)
+        _state.update { it.copy(searchHistory = next) }
     }
 
     fun removeSearchHistory(query: String) {
         val next = _state.value.searchHistory.filterNot { it.equals(query, true) }
         prefs.saveSearchHistory(next)
-        _state.value = _state.value.copy(searchHistory = next)
+        _state.update { it.copy(searchHistory = next) }
     }
 
     fun clearSearchHistory() {
         prefs.saveSearchHistory(emptyList())
-        _state.value = _state.value.copy(searchHistory = emptyList())
+        _state.update { it.copy(searchHistory = emptyList()) }
     }
+
+    private suspend fun resolveBestDownloadStream(song: Song) =
+        if (prefs.audioQualityTier == AudioQualityTier.LOSSLESS) {
+            // Download 16-bit FLAC file (never DASH XML!) with instant fallback to YT Music HIGH
+            lossless.resolveLossless(song, preferHiRes = false)?.takeIf { !it.isDashManifest }
+                ?: ytMusic.resolveStream(song.videoId, AudioQualityTier.HIGH)
+        } else {
+            ytMusic.resolveStream(song.videoId, AudioQualityTier.HIGH)
+        }
 
     fun downloadSong(song: Song) {
         if (_state.value.isDownloaded(song.videoId) || _state.value.activeDownloads.containsKey(song.videoId)) {
             return
         }
-        _state.value = _state.value.copy(activeDownloads = _state.value.activeDownloads + (song.videoId to 0.02f))
+        _state.update { it.copy(activeDownloads = it.activeDownloads + (song.videoId to 0.02f)) }
         scope.launch {
-            val stream = ytMusic.resolveStream(song.videoId, AudioQualityTier.HIGH)
+            val stream = resolveBestDownloadStream(song)
             val savedFile = if (stream != null) {
                 smartCache.downloadForOffline(song.videoId, stream) { p ->
-                    _state.value = _state.value.copy(
-                        activeDownloads = _state.value.activeDownloads + (song.videoId to p)
-                    )
+                    _state.update { it.copy(activeDownloads = it.activeDownloads + (song.videoId to p)) }
                 }
             } else null
 
-            val remaining = _state.value.activeDownloads - song.videoId
             if (savedFile != null) {
                 val updatedSong = song.copy(localFilePath = savedFile.absolutePath)
-                val nextDl = listOf(updatedSong) + _state.value.downloadedSongs.filterNot { it.videoId == song.videoId }
-                prefs.saveDownloaded(nextDl)
-                _state.value = _state.value.copy(downloadedSongs = nextDl, activeDownloads = remaining)
+                _state.update { st ->
+                    val nextDl = listOf(updatedSong) + st.downloadedSongs.filterNot { it.videoId == song.videoId }
+                    prefs.saveDownloaded(nextDl)
+                    st.copy(downloadedSongs = nextDl, activeDownloads = st.activeDownloads - song.videoId)
+                }
+                // Cache synced lyrics for offline reading in background
+                scope.launch(Dispatchers.IO) { lyricsEngine.prefetchForOffline(song) }
             } else {
-                _state.value = _state.value.copy(activeDownloads = remaining)
+                _state.update { it.copy(activeDownloads = it.activeDownloads - song.videoId) }
             }
         }
     }
 
     fun downloadPlaylist(playlist: Playlist) {
-        if (_state.value.playlistDownloadProgress.containsKey(playlist.id)) return
+        if (playlistDownloadJobs.containsKey(playlist.id)) return
         val targets = playlist.songs.filterNot { _state.value.isDownloaded(it.videoId) }
         if (targets.isEmpty()) return
 
-        scope.launch {
-            var done = 0
-            _state.value = _state.value.copy(
-                playlistDownloadProgress = _state.value.playlistDownloadProgress + (playlist.id to (0 to targets.size))
-            )
-            for (song in targets) {
-                val stream = ytMusic.resolveStream(song.videoId, AudioQualityTier.HIGH)
-                val saved = if (stream != null) {
-                    smartCache.downloadForOffline(song.videoId, stream) {}
-                } else null
-                if (saved != null) {
-                    val updated = song.copy(localFilePath = saved.absolutePath)
-                    val nextDl = listOf(updated) + _state.value.downloadedSongs.filterNot { it.videoId == song.videoId }
-                    prefs.saveDownloaded(nextDl)
-                    _state.value = _state.value.copy(downloadedSongs = nextDl)
+        val job = scope.launch {
+            try {
+                var done = 0
+                _state.update {
+                    it.copy(playlistDownloadProgress = it.playlistDownloadProgress + (playlist.id to (0 to targets.size)))
                 }
-                done++
-                _state.value = _state.value.copy(
-                    playlistDownloadProgress = _state.value.playlistDownloadProgress + (playlist.id to (done to targets.size))
-                )
+                for (song in targets) {
+                    val stream = resolveBestDownloadStream(song)
+                    val saved = if (stream != null) {
+                        smartCache.downloadForOffline(song.videoId, stream) {}
+                    } else null
+                    if (saved != null) {
+                        val updated = song.copy(localFilePath = saved.absolutePath)
+                        _state.update { st ->
+                            val nextDl = listOf(updated) + st.downloadedSongs.filterNot { it.videoId == song.videoId }
+                            prefs.saveDownloaded(nextDl)
+                            st.copy(downloadedSongs = nextDl)
+                        }
+                        scope.launch(Dispatchers.IO) { lyricsEngine.prefetchForOffline(song) }
+                    }
+                    done++
+                    _state.update {
+                        it.copy(playlistDownloadProgress = it.playlistDownloadProgress + (playlist.id to (done to targets.size)))
+                    }
+                }
+            } finally {
+                playlistDownloadJobs.remove(playlist.id)
+                _state.update {
+                    it.copy(playlistDownloadProgress = it.playlistDownloadProgress - playlist.id)
+                }
             }
-            _state.value = _state.value.copy(
-                playlistDownloadProgress = _state.value.playlistDownloadProgress - playlist.id
-            )
         }
+        playlistDownloadJobs[playlist.id] = job
+    }
+
+    fun cancelPlaylistDownload(playlistId: String) {
+        playlistDownloadJobs.remove(playlistId)?.cancel()
+        _state.update { it.copy(playlistDownloadProgress = it.playlistDownloadProgress - playlistId) }
     }
 
     fun deleteDownload(videoId: String) {
-        smartCache.deleteOffline(videoId)
-        val next = _state.value.downloadedSongs.filterNot { it.videoId == videoId }
-        prefs.saveDownloaded(next)
-        _state.value = _state.value.copy(downloadedSongs = next)
+        val existing = _state.value.downloadedSongs.firstOrNull { it.videoId == videoId }
+        smartCache.deleteOffline(videoId, existing?.localFilePath)
+        _state.update { st ->
+            val next = st.downloadedSongs.filterNot { it.videoId == videoId }
+            prefs.saveDownloaded(next)
+            st.copy(downloadedSongs = next)
+        }
     }
 
     suspend fun importSpotifyPlaylist(
@@ -247,9 +293,11 @@ class LibraryRepository(
         onProgress: (SpotifyImporter.ImportProgress) -> Unit
     ): Playlist? {
         val imported = spotifyImporter.importFromUrl(url, onProgress) ?: return null
-        val next = sortPlaylists(listOf(imported) + _state.value.playlists)
-        prefs.savePlaylists(next)
-        _state.value = _state.value.copy(playlists = next)
+        _state.update { st ->
+            val next = sortPlaylists(listOf(imported) + st.playlists)
+            prefs.savePlaylists(next)
+            st.copy(playlists = next)
+        }
         return imported
     }
 

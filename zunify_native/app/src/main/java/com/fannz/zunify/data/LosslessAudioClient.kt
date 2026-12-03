@@ -5,9 +5,11 @@ import android.net.Uri
 import android.util.Base64
 import com.fannz.zunify.model.ResolvedAudioStream
 import com.fannz.zunify.model.Song
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -17,6 +19,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /**
@@ -37,6 +40,11 @@ class LosslessAudioClient(context: Context) {
 
     private val failedUntil = ConcurrentHashMap<String, Long>()
     private val trackCache = ConcurrentHashMap<String, Pair<ResolvedAudioStream?, Long>>()
+
+    fun invalidateTrack(videoId: String) {
+        trackCache.remove("${videoId}_hires")
+        trackCache.remove("${videoId}_cd")
+    }
 
     suspend fun resolveLossless(song: Song, preferHiRes: Boolean = true): ResolvedAudioStream? =
         withContext(Dispatchers.IO) {
@@ -129,33 +137,29 @@ class LosslessAudioClient(context: Context) {
         val hosts = orderedHealthy(apiInstances, preferredApiHost).take(3)
         if (hosts.isEmpty()) return@coroutineScope null
 
-        val deferreds = hosts.map { host ->
-            async(Dispatchers.IO) {
-                val raw = httpGet("$host/search/?s=$encoded", 3_000)
-                if (raw == null) {
+        // True first-winner parallel race via CompletableDeferred (never blocks on slow host #1!)
+        val winner = CompletableDeferred<List<JSONObject>?>()
+        val remaining = AtomicInteger(hosts.size)
+        val jobs = hosts.map { host ->
+            launch(Dispatchers.IO) {
+                val (code, raw) = httpGetWithStatus("$host/search/?s=$encoded", 3_000)
+                if (code == -1 || code >= 500) {
                     markFailed(host)
-                    null
-                } else {
+                } else if (raw != null) {
                     val items = extractSearchItems(raw)
                     if (items.isNotEmpty()) {
                         preferredApiHost = host
-                        items
-                    } else null
+                        winner.complete(items)
+                        return@launch
+                    }
                 }
+                if (remaining.decrementAndGet() == 0) winner.complete(null)
             }
         }
 
-        val items = withTimeoutOrNull(3_400L) {
-            var winner: List<JSONObject>? = null
-            for (d in deferreds) {
-                val res = runCatching { d.await() }.getOrNull()
-                if (!res.isNullOrEmpty()) {
-                    winner = res
-                    break
-                }
-            }
-            winner
-        } ?: return@coroutineScope null
+        val items = withTimeoutOrNull(3_400L) { winner.await() }
+        jobs.forEach { it.cancel() }
+        if (items.isNullOrEmpty()) return@coroutineScope null
 
         pickBestMatch(items, cleanTitle, cleanArtist, rawTitle, targetDurationSec)
     }
@@ -259,11 +263,12 @@ class LosslessAudioClient(context: Context) {
 
         for (quality in tiers) {
             for (host in hosts) {
-                val raw = httpGet("$host/track/?id=$trackId&quality=$quality", 3_200)
-                if (raw == null) {
+                val (code, raw) = httpGetWithStatus("$host/track/?id=$trackId&quality=$quality", 3_200)
+                if (code == -1 || code >= 500) {
                     markFailed(host)
                     continue
                 }
+                if (raw == null) continue // e.g., HTTP 404 when track lacks 24-bit HI_RES — don't ban mirror!
                 val parsed = parseTrackResponse(
                     raw = raw,
                     trackId = trackId,
@@ -384,6 +389,10 @@ class LosslessAudioClient(context: Context) {
 
         if (allowDashXml && (text.startsWith("<?xml") || text.contains("<MPD"))) {
             return runCatching {
+                // Clean stale .mpd temp files older than 1 hour
+                val cutoff = System.currentTimeMillis() - 3600_000L
+                tempDir.listFiles { _, name -> name.startsWith("zunify_hires_") && name.endsWith(".mpd") }
+                    ?.forEach { if (it.lastModified() < cutoff) it.delete() }
                 val safe = trackId.replace(Regex("[^a-zA-Z0-9_-]"), "")
                 val mpd = File(tempDir, "zunify_hires_$safe.mpd")
                 mpd.writeText(text, Charsets.UTF_8)
@@ -393,7 +402,9 @@ class LosslessAudioClient(context: Context) {
         return null
     }
 
-    private fun httpGet(url: String, timeoutMs: Int): String? {
+    private fun httpGet(url: String, timeoutMs: Int): String? = httpGetWithStatus(url, timeoutMs).second
+
+    private fun httpGetWithStatus(url: String, timeoutMs: Int): Pair<Int, String?> {
         return runCatching {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -402,12 +413,13 @@ class LosslessAudioClient(context: Context) {
                 setRequestProperty("User-Agent", UA)
             }
             try {
-                if (conn.responseCode != 200) return null
-                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val code = conn.responseCode
+                if (code != 200) return code to null
+                200 to conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             } finally {
                 conn.disconnect()
             }
-        }.getOrNull()
+        }.getOrDefault(-1 to null)
     }
 
     private fun cleanTitle(raw: String): String = raw

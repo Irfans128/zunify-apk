@@ -116,13 +116,14 @@ data class Song(
                 o.has("durationMs") -> (o.optLong("durationMs", 200_000L) / 1000L).toInt()
                 else -> 200
             }
+            val thumb = o.optString("thumbnailUrl", "").ifBlank { o.optString("highResArtUrl", "") }
             return Song(
                 videoId = vid,
                 title = o.optString("title", "Unknown").ifBlank { "Unknown" },
                 artist = o.optString("artist", "Unknown Artist").ifBlank { "Unknown Artist" },
                 album = o.optString("album", ""),
                 durationSeconds = dur.coerceAtLeast(0),
-                thumbnailUrl = o.optString("thumbnailUrl", ""),
+                thumbnailUrl = thumb,
                 localFilePath = o.optString("localFilePath", "").ifBlank { null },
                 browseId = o.optString("browseId", "").ifBlank { null }
             )
@@ -159,6 +160,7 @@ data class Playlist(
     val name: String,
     val description: String = "",
     val coverUrl: String? = null,
+    val origin: String? = null, // "spotify" | "youtube" | null
     val isPinned: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis(),
     val songs: List<Song> = emptyList()
@@ -168,6 +170,7 @@ data class Playlist(
         put("name", name)
         put("description", description)
         if (!coverUrl.isNullOrBlank()) put("coverUrl", coverUrl)
+        if (!origin.isNullOrBlank()) put("origin", origin)
         put("isPinned", isPinned)
         put("createdAtMs", createdAtMs)
         put("songs", JSONArray().apply { songs.forEach { put(it.toJson()) } })
@@ -185,13 +188,34 @@ data class Playlist(
                     arr.optJSONObject(i)?.let { Song.fromJson(it) }?.let { list.add(it) }
                 }
             }
+            val createdMs = when {
+                o.has("createdAtMs") -> o.optLong("createdAtMs", System.currentTimeMillis())
+                o.has("createdAt") -> runCatching {
+                    java.time.Instant.parse(o.optString("createdAt")).toEpochMilli()
+                }.getOrElse {
+                    runCatching {
+                        java.time.LocalDateTime.parse(o.optString("createdAt").take(19))
+                            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    }.getOrDefault(System.currentTimeMillis())
+                }
+                else -> System.currentTimeMillis()
+            }
+            val rawOrigin = o.optString("origin", "").ifBlank {
+                val desc = o.optString("description", "").lowercase()
+                when {
+                    desc.contains("spotify") -> "spotify"
+                    desc.contains("youtube") -> "youtube"
+                    else -> ""
+                }
+            }.ifBlank { null }
             return Playlist(
                 id = id,
                 name = name,
                 description = o.optString("description", ""),
                 coverUrl = o.optString("coverUrl", "").ifBlank { null },
+                origin = rawOrigin,
                 isPinned = o.optBoolean("isPinned", false),
-                createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
+                createdAtMs = createdMs,
                 songs = list
             )
         }
@@ -205,6 +229,20 @@ data class ArtistSummary(
     val subtitle: String = "Artis"
 )
 
+data class AlbumItem(
+    val browseId: String,
+    val title: String,
+    val subtitle: String = "",
+    val year: String = "",
+    val thumbnailUrl: String = ""
+)
+
+data class ArtistAlbumDetail(
+    val album: AlbumItem,
+    val artistName: String,
+    val songs: List<Song>
+)
+
 data class ArtistProfile(
     val name: String,
     val browseId: String? = null,
@@ -213,6 +251,7 @@ data class ArtistProfile(
     val monthlyListeners: String = "",
     val description: String = "",
     val topSongs: List<Song> = emptyList(),
+    val albums: List<AlbumItem> = emptyList(),
     val relatedArtists: List<ArtistSummary> = emptyList()
 )
 
@@ -261,21 +300,56 @@ data class SongBookmark(
 data class EqPreset(
     val name: String,
     val subtitle: String,
-    val bandsMb: List<Int>, // 5 bands: 60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz (-1200..+1200)
+    val bandsMb: List<Int>, // 5 bands: 60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz (-1500..+1500)
     val bassBoost: Int = 0,
     val virtualizer: Int = 0
 )
 
 object EqPresets {
     val all = listOf(
-        EqPreset("Flat", "Suara asli seimbang", listOf(0, 0, 0, 0, 0), 0, 0),
-        EqPreset("Bass Boost", "Dentuman sub-bass dalam", listOf(700, 450, 0, 100, 200), 650, 150),
-        EqPreset("Vokal Jernih", "Suara penyanyi di depan", listOf(-150, 100, 500, 450, 200), 100, 100),
-        EqPreset("Pop & Hits", "Dinamis & cerah", listOf(250, 150, 0, 250, 400), 300, 200),
-        EqPreset("Akustik", "Hangat & natural", listOf(200, 300, 150, 300, 250), 150, 250),
-        EqPreset("Rock", "Gitar & drum bertenaga", listOf(500, 250, -100, 350, 550), 400, 250),
-        EqPreset("Hip-Hop", "Sub kuat & hi-hat tajam", listOf(650, 400, 0, 150, 350), 600, 200),
-        EqPreset("Malam / Lo-Fi", "Lembut di telinga", listOf(350, 250, 50, -200, -350), 250, 150)
+        EqPreset("Normal", "Suara rata & murni studio", listOf(0, 0, 0, 0, 0), 0, 0),
+        EqPreset("Loudness", "Punchy, hangat & detail di semua volume", listOf(550, 320, -80, 380, 520), 420, 380),
+        EqPreset("Bass Boost", "Sub-bass dalam tanpa menutupi vokal", listOf(1050, 720, -100, 220, 380), 880, 350),
+        EqPreset("Spatial 3D", "Panggung suara luas & imersif", listOf(620, 280, 120, 540, 780), 480, 920),
+        EqPreset("Vokal & Akustik", "Vokal penyanyi & petikan gitar lebih jernih", listOf(-180, 80, 680, 720, 340), 160, 450),
+        EqPreset("Pop", "Seimbang untuk Pop Indonesia & Global", listOf(380, 460, 150, 480, 420), 380, 500),
+        EqPreset("Rock", "Gebukan drum & gitar lebih bertenaga", listOf(780, 420, -180, 520, 820), 620, 450),
+        EqPreset("EDM", "Tendangan bass maksimal & treble tajam", listOf(1150, 680, -220, 420, 850), 950, 780),
+        EqPreset("Lo-Fi Chill", "Hangat & lembut untuk santai malam hari", listOf(450, 520, 180, -240, -450), 400, 600)
+    )
+
+    fun findByName(raw: String?): EqPreset? {
+        val norm = raw?.lowercase()?.trim() ?: return null
+        all.firstOrNull { it.name.lowercase() == norm }?.let { return it }
+        return when {
+            norm.contains("flat") || norm.contains("normal") -> all[0]
+            norm.contains("loudness") -> all[1]
+            norm.contains("bass") -> all[2]
+            norm.contains("spatial") || norm.contains("3d") -> all[3]
+            norm.contains("vokal") || norm.contains("akustik") -> all[4]
+            norm.contains("pop") -> all[5]
+            norm.contains("rock") -> all[6]
+            norm.contains("edm") || norm.contains("hip") -> all[7]
+            norm.contains("lo-fi") || norm.contains("lofi") || norm.contains("malam") -> all[8]
+            else -> null
+        }
+    }
+}
+
+data class PlaybackSpeedPreset(
+    val id: String,
+    val label: String,
+    val speed: Float,
+    val pitch: Float
+)
+
+object PlaybackSpeedPresets {
+    val all = listOf(
+        PlaybackSpeedPreset("normal", "Normal", 1.0f, 1.0f),
+        PlaybackSpeedPreset("slowed", "Slowed", 0.85f, 0.88f),
+        PlaybackSpeedPreset("daycore", "Daycore", 0.82f, 0.82f),
+        PlaybackSpeedPreset("sped_up", "Sped Up", 1.18f, 1.12f),
+        PlaybackSpeedPreset("nightcore", "Nightcore", 1.25f, 1.22f)
     )
 }
 
@@ -341,15 +415,34 @@ data class SmartCacheStats(
         }
 }
 
+data class RapotArtistStat(
+    val name: String,
+    val playCount: Int,
+    val totalMinutes: Int,
+    val thumbnailUrl: String = ""
+)
+
 data class WeeklyRapot(
     val totalMinutes: Int,
     val totalPlays: Int,
+    val uniqueSongs: Int = 0,
+    val uniqueArtists: Int = 0,
     val topSongs: List<Pair<Song, Int>>,
     val topArtists: List<Pair<String, Int>>,
+    val topArtistStats: List<RapotArtistStat> = emptyList(),
+    val minutesPerWeekday: List<Int> = List(7) { 0 }, // 0=Sen .. 6=Min
+    val weekLabel: String = "Minggu Ini",
     val peakHourLabel: String,
     val vibeTitle: String,
     val vibeSummary: String
-)
+) {
+    val formattedListenTime: String
+        get() {
+            val h = totalMinutes / 60
+            val m = totalMinutes % 60
+            return if (h > 0) "${h}j ${m}m" else "$m menit"
+        }
+}
 
 data class UpdateInfo(
     val version: String,

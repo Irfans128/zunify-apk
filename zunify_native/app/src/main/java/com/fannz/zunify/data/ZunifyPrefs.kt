@@ -286,6 +286,39 @@ class ZunifyPrefs(context: Context) {
         get() = prefs.getString("update_skipped_version", "") ?: ""
         set(v) = prefs.edit().putString("update_skipped_version", v).apply()
 
+    var offlineMode: Boolean
+        get() = prefs.getBoolean("offline_mode_v3", false)
+        set(v) = prefs.edit().putBoolean("offline_mode_v3", v).apply()
+
+    var seenZidnyNotif2026: Boolean
+        get() = prefs.getBoolean("zidny_bday_notif_2026_shown", false)
+        set(v) = prefs.edit().putBoolean("zidny_bday_notif_2026_shown", v).apply()
+
+    var lastRapotPopupWeek: String
+        get() = prefs.getString("rapot_last_popup_week", "") ?: ""
+        set(v) = prefs.edit().putString("rapot_last_popup_week", v).apply()
+
+    fun loadStarterArtistThumbs(): Map<String, String> {
+        val raw = prefs.getString("starter_artist_thumbs_v2", null) ?: return emptyMap()
+        return runCatching {
+            val o = JSONObject(raw)
+            val map = LinkedHashMap<String, String>()
+            val it = o.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                val v = o.optString(k, "")
+                if (v.isNotBlank()) map[k] = v
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveStarterArtistThumbs(map: Map<String, String>) {
+        val o = JSONObject()
+        map.forEach { (k, v) -> if (v.isNotBlank()) o.put(k, v) }
+        prefs.edit().putString("starter_artist_thumbs_v2", o.toString()).apply()
+    }
+
     private fun loadSongList(key: String): List<Song> {
         val raw = prefs.getString(key, null) ?: return emptyList()
         return runCatching {
@@ -300,80 +333,139 @@ class ZunifyPrefs(context: Context) {
     }
 
     /**
-     * Automatically imports existing Flutter v2.0.2 user data on first launch after upgrading
-     * so users never lose favorites, playlists, username, taste seeds, or theme settings.
+     * Automatically imports existing Flutter v2.0.2/v3.0.0 user data on first launch after upgrading
+     * so users NEVER lose favorites, playlists, downloads, search history, audio/EQ, or theme settings.
      */
     private fun migrateFromLegacyFlutterIfNeeded() {
-        if (prefs.getBoolean("migrated_from_flutter_v3", false)) return
-        prefs.edit().putBoolean("migrated_from_flutter_v3", true).apply()
+        if (prefs.getBoolean("migrated_from_flutter_v3_full", false)) return
+        prefs.edit().putBoolean("migrated_from_flutter_v3_full", true).apply()
 
         val legacy = appContext.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
         if (legacy.all.isEmpty()) return
 
-        runCatching {
-            if (legacy.getBoolean("flutter.onboarding_completed", false)) {
-                hasCompletedOnboarding = true
+        fun safe(block: () -> Unit) { runCatching(block) }
+        fun readFlutterInt(key: String, default: Int): Int {
+            if (!legacy.contains(key)) return default
+            return runCatching { legacy.getLong(key, default.toLong()).toInt() }
+                .getOrElse { runCatching { legacy.getInt(key, default) }.getOrDefault(default) }
+        }
+        fun readFlutterFloat(key: String, default: Float): Float {
+            if (!legacy.contains(key)) return default
+            val raw = runCatching { legacy.getString(key, null) }.getOrNull()
+            if (raw != null) {
+                val doublePrefix = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGRvdWJsZS4"
+                val stripped = if (raw.startsWith(doublePrefix)) raw.removePrefix(doublePrefix) else raw
+                stripped.toFloatOrNull()?.let { return it }
             }
-            if (legacy.getBoolean("flutter.taste_setup_completed_v3", false)) {
-                hasCompletedTasteSetup = true
-            }
+            return runCatching { legacy.getFloat(key, default) }.getOrDefault(default)
+        }
+
+        safe { if (legacy.getBoolean("flutter.onboarding_completed", false)) hasCompletedOnboarding = true }
+        safe { if (legacy.getBoolean("flutter.taste_setup_completed_v3", false)) hasCompletedTasteSetup = true }
+        safe {
             legacy.getString("flutter.local_user_profile", null)?.let { raw ->
-                val obj = JSONObject(raw)
-                val name = obj.optString("username", "").trim()
+                val name = JSONObject(raw).optString("username", "").trim()
                 if (name.isNotEmpty()) username = name
             }
-            legacy.getString("flutter.ui_theme_mode_v2", null)?.let { mode ->
-                uiThemeMode = UiThemeMode.fromKey(mode)
-            }
-            if (legacy.contains("flutter.oled_pure_black")) {
-                oledDarkMode = legacy.getBoolean("flutter.oled_pure_black", false)
-            }
+        }
+        safe { legacy.getString("flutter.ui_theme_mode_v2", null)?.let { uiThemeMode = UiThemeMode.fromKey(it) } }
+        safe { if (legacy.contains("flutter.oled_pure_black")) oledDarkMode = legacy.getBoolean("flutter.oled_pure_black", false) }
+        safe {
             legacy.getString("flutter.theme_preset_id_v2", null)?.let { preset ->
                 accentPresetId = if (preset == "saweria_amber") "brutal_amber" else preset
             }
-            legacy.getString("flutter.player_cover_style_v2", null)?.let {
-                playerCoverStyle = it
-            }
-            if (legacy.contains("flutter.waveform_seekbar_v3")) {
-                waveformSeekbarEnabled = legacy.getBoolean("flutter.waveform_seekbar_v3", true)
-            }
-            if (legacy.contains("flutter.lyrics_center_aligned_v2")) {
-                lyricsCenterAligned = legacy.getBoolean("flutter.lyrics_center_aligned_v2", false)
-            }
+        }
+        safe { if (legacy.contains("flutter.dynamic_album_color")) dynamicAlbumColorEnabled = legacy.getBoolean("flutter.dynamic_album_color", true) }
+        safe { if (legacy.contains("flutter.dynamic_full_accent_v2")) dynamicFullAccentEnabled = legacy.getBoolean("flutter.dynamic_full_accent_v2", false) }
+        safe { legacy.getString("flutter.player_cover_style_v2", null)?.let { playerCoverStyle = it } }
+        safe { if (legacy.contains("flutter.waveform_seekbar_v3")) waveformSeekbarEnabled = legacy.getBoolean("flutter.waveform_seekbar_v3", true) }
+        safe { if (legacy.contains("flutter.lyrics_center_aligned_v2")) lyricsCenterAligned = legacy.getBoolean("flutter.lyrics_center_aligned_v2", false) }
+        safe { if (legacy.contains("flutter.lyrics_font_scale_v2")) lyricsFontScale = readFlutterFloat("flutter.lyrics_font_scale_v2", 1.0f) }
 
+        // Audio, DSP & Equalizer preferences
+        safe { legacy.getString("flutter.audio_quality_tier_v2", null)?.let { audioQualityTier = AudioQualityTier.fromKey(it) } }
+        safe { if (legacy.contains("flutter.crossfade_seconds")) crossfadeSeconds = readFlutterInt("flutter.crossfade_seconds", 0) }
+        safe { if (legacy.contains("flutter.skip_silence_enabled_v3")) skipSilenceEnabled = legacy.getBoolean("flutter.skip_silence_enabled_v3", false) }
+        safe { if (legacy.contains("flutter.loudness_norm_enabled_v3")) loudnessNormEnabled = legacy.getBoolean("flutter.loudness_norm_enabled_v3", false) }
+        safe { if (legacy.contains("flutter.loudness_gain_mb_v3")) loudnessGainMb = readFlutterInt("flutter.loudness_gain_mb_v3", 350) }
+        safe { if (legacy.contains("flutter.hires_24bit_enabled_v3")) hiRes24BitEnabled = legacy.getBoolean("flutter.hires_24bit_enabled_v3", true) }
+        safe { if (legacy.contains("flutter.bit_perfect_dac_enabled_v3")) bitPerfectDacEnabled = legacy.getBoolean("flutter.bit_perfect_dac_enabled_v3", false) }
+        safe { if (legacy.contains("flutter.autoplay_enabled")) autoplayEnabled = legacy.getBoolean("flutter.autoplay_enabled", true) }
+        safe { if (legacy.contains("flutter.smart_cache_max_mb_v3")) smartCacheMaxMb = readFlutterInt("flutter.smart_cache_max_mb_v3", 300) }
+        safe { if (legacy.contains("flutter.eq_enabled_v2")) eqEnabled = legacy.getBoolean("flutter.eq_enabled_v2", false) }
+        safe { legacy.getString("flutter.eq_preset_name_v2", null)?.let { eqPresetName = it } }
+        safe {
+            legacy.getString("flutter.eq_band_levels_v3", null)?.let { raw ->
+                val arr = JSONArray(raw)
+                if (arr.length() == 5) eqBandsMb = (0 until 5).map { arr.optInt(it, 0) }
+            }
+        }
+        safe { if (legacy.contains("flutter.eq_bass_boost_v3")) bassBoostStrength = readFlutterInt("flutter.eq_bass_boost_v3", 0) }
+        safe { if (legacy.contains("flutter.eq_virtualizer_v3")) virtualizerStrength = readFlutterInt("flutter.eq_virtualizer_v3", 0) }
+        safe { if (legacy.contains("flutter.stereo_balance_v3")) stereoBalance = readFlutterFloat("flutter.stereo_balance_v3", 0f) }
+        safe {
+            if (legacy.getBoolean("flutter.zidny_bday_v300_final_dialog_shown", false)) {
+                seenZidnyBirthday2026 = true
+            }
+        }
+
+        // Collections
+        safe {
             decodeFlutterStringList(legacy, "flutter.favorite_songs")
                 .mapNotNull { runCatching { Song.fromJson(JSONObject(it)) }.getOrNull() }
                 .takeIf { it.isNotEmpty() }
                 ?.let { saveFavorites(it) }
-
+        }
+        safe {
             decodeFlutterStringList(legacy, "flutter.downloaded_songs")
                 .mapNotNull { runCatching { Song.fromJson(JSONObject(it)) }.getOrNull() }
                 .takeIf { it.isNotEmpty() }
                 ?.let { saveDownloaded(it) }
-
+        }
+        safe {
             decodeFlutterStringList(legacy, "flutter.recently_played")
                 .mapNotNull { runCatching { Song.fromJson(JSONObject(it)) }.getOrNull() }
                 .takeIf { it.isNotEmpty() }
                 ?.let { saveRecentlyPlayed(it) }
-
+        }
+        safe {
             decodeFlutterStringList(legacy, "flutter.user_playlists")
                 .mapNotNull { runCatching { Playlist.fromJson(JSONObject(it)) }.getOrNull() }
                 .takeIf { it.isNotEmpty() }
                 ?.let { savePlaylists(it) }
-
+        }
+        safe {
             decodeFlutterStringList(legacy, "flutter.taste_seed_artists_v3")
                 .mapNotNull { runCatching { TasteArtistSeed.fromJson(JSONObject(it)) }.getOrNull() }
                 .takeIf { it.isNotEmpty() }
                 ?.let { saveTasteArtists(it) }
-
+        }
+        safe {
             decodeFlutterStringList(legacy, "flutter.taste_seed_songs_v3")
                 .mapNotNull { runCatching { Song.fromJson(JSONObject(it)) }.getOrNull() }
                 .takeIf { it.isNotEmpty() }
                 ?.let { saveTasteSongs(it) }
-
-            decodeFlutterStringList(legacy, "flutter.search_history")
-                .takeIf { it.isNotEmpty() }
-                ?.let { saveSearchHistory(it) }
+        }
+        safe {
+            val hist = decodeFlutterStringList(legacy, "flutter.zunify_search_history_v1")
+                .ifEmpty { decodeFlutterStringList(legacy, "flutter.search_history") }
+            if (hist.isNotEmpty()) saveSearchHistory(hist)
+        }
+        safe {
+            legacy.getString("flutter.zunify_resume_playback_v3", null)?.let { raw ->
+                val obj = JSONObject(raw)
+                val song = obj.optJSONObject("song")?.let(Song::fromJson) ?: return@let
+                val pos = obj.optLong("positionMs", 0L)
+                val ctx = obj.optString("contextName", "").ifBlank { null }
+                val qArr = obj.optJSONArray("queue")
+                val q = ArrayList<Song>()
+                if (qArr != null) {
+                    for (i in 0 until qArr.length()) {
+                        qArr.optJSONObject(i)?.let(Song::fromJson)?.let { q.add(it) }
+                    }
+                }
+                saveResumeState(song, pos, q, ctx)
+            }
         }
     }
 

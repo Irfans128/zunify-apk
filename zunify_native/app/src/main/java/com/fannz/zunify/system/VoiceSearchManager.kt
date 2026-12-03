@@ -13,10 +13,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Pure Native Android SpeechRecognizer controller with live RMS waveform feedback
- * and multilingual Indonesian/English/Japanese/Korean recognition.
+ * Pure Native Android SpeechRecognizer controller with live RMS feedback,
+ * stale-callback race guard, immediate binder cleanup, and ID/EN/JP/KR recognition.
  */
-class VoiceSearchManager(private val context: Context) {
+class VoiceSearchManager(private val appContext: Context) {
 
     data class VoiceState(
         val isListening: Boolean = false,
@@ -34,36 +34,40 @@ class VoiceSearchManager(private val context: Context) {
     private val _state = MutableStateFlow(VoiceState())
     val state: StateFlow<VoiceState> = _state.asStateFlow()
 
-    fun start(languageTag: String = "auto") {
+    fun start(languageTag: String = "auto", hostContext: Context = appContext) {
         mainHandler.post {
             stopInternal()
             lastPartial = ""
-            if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            if (!SpeechRecognizer.isRecognitionAvailable(hostContext)) {
                 _state.value = VoiceState(errorMessage = "Layanan suara belum tersedia di perangkat ini.")
                 return@post
             }
             _state.value = VoiceState(isListening = true)
             try {
-                val sr = SpeechRecognizer.createSpeechRecognizer(context)
+                val sr = SpeechRecognizer.createSpeechRecognizer(hostContext)
                 recognizer = sr
                 sr.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
+                        if (recognizer !== sr) return
                         _state.value = _state.value.copy(isListening = true, errorMessage = null)
                     }
 
                     override fun onBeginningOfSpeech() {}
 
                     override fun onRmsChanged(rmsdB: Float) {
+                        if (recognizer !== sr) return
                         _state.value = _state.value.copy(rmsDb = rmsdB.coerceIn(0f, 12f))
                     }
 
                     override fun onBufferReceived(buffer: ByteArray?) {}
 
                     override fun onEndOfSpeech() {
+                        if (recognizer !== sr) return
                         _state.value = _state.value.copy(isListening = false, isProcessing = true)
                     }
 
                     override fun onPartialResults(partialResults: Bundle?) {
+                        if (recognizer !== sr) return
                         val txt = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
                         if (txt.isNotEmpty()) {
@@ -73,9 +77,11 @@ class VoiceSearchManager(private val context: Context) {
                     }
 
                     override fun onResults(results: Bundle?) {
+                        if (recognizer !== sr) return
                         val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull { it.isNotBlank() }?.trim()
                             ?: lastPartial.trim()
+                        stopInternal()
                         _state.value = if (best.isNotEmpty()) {
                             VoiceState(finalResult = best)
                         } else {
@@ -84,11 +90,13 @@ class VoiceSearchManager(private val context: Context) {
                     }
 
                     override fun onError(error: Int) {
+                        if (recognizer !== sr) return
+                        val fb = lastPartial.trim()
+                        lastPartial = ""
+                        stopInternal()
                         if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
-                            lastPartial.isNotBlank()
+                            fb.isNotBlank()
                         ) {
-                            val fb = lastPartial.trim()
-                            lastPartial = ""
                             _state.value = VoiceState(finalResult = fb)
                         } else {
                             _state.value = VoiceState(errorMessage = "Tidak dapat mengenali suara, coba lagi.")
@@ -102,8 +110,9 @@ class VoiceSearchManager(private val context: Context) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, hostContext.packageName)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
                     putStringArrayListExtra(
                         "android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES",
                         arrayListOf("id-ID", "en-US", "ja-JP", "ko-KR")
@@ -117,7 +126,20 @@ class VoiceSearchManager(private val context: Context) {
                 }
                 sr.startListening(intent)
             } catch (e: Exception) {
+                stopInternal()
                 _state.value = VoiceState(errorMessage = e.message ?: "Voice search gagal dimulai.")
+            }
+        }
+    }
+
+    fun submitCurrentOrStop() {
+        mainHandler.post {
+            val partial = lastPartial.trim()
+            stopInternal()
+            if (partial.isNotEmpty()) {
+                _state.value = VoiceState(finalResult = partial)
+            } else {
+                _state.value = VoiceState()
             }
         }
     }
@@ -134,8 +156,9 @@ class VoiceSearchManager(private val context: Context) {
     }
 
     private fun stopInternal() {
-        runCatching { recognizer?.cancel() }
-        runCatching { recognizer?.destroy() }
+        val old = recognizer
         recognizer = null
+        runCatching { old?.cancel() }
+        runCatching { old?.destroy() }
     }
 }

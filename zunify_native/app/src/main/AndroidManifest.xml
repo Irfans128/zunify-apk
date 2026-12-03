@@ -56,6 +56,15 @@
             </intent-filter>
         </service>
 
+        <!-- Hardware / Bluetooth / TWS Media Button Receiver -->
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
         <!-- Android Media Output Transfer Receiver (Spotify-style TWS / Speaker / BT Output Switcher) -->
         <receiver
             android:name="androidx.mediarouter.media.MediaTransferReceiver"

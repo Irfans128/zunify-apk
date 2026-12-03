@@ -61,29 +61,41 @@ class AudioOutputManager(private val context: Context) {
         refresh()
     }
 
-    fun openOutputSwitcher(activityContext: Context): Boolean {
+    fun openOutputSwitcher(activityContext: Context): String {
+        fun scheduleRefresh() {
+            mainHandler.postDelayed({ refresh() }, 900L)
+            mainHandler.postDelayed({ refresh() }, 2200L)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             runCatching {
-                if (MediaRouter2.getInstance(activityContext).showSystemOutputSwitcher()) return true
+                if (MediaRouter2.getInstance(activityContext).showSystemOutputSwitcher()) {
+                    scheduleRefresh()
+                    return "system"
+                }
             }
         }
         runCatching {
-            if (SystemOutputSwitcherDialogController.showDialog(activityContext)) return true
+            if (SystemOutputSwitcherDialogController.showDialog(activityContext)) {
+                scheduleRefresh()
+                return "system"
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
                 activityContext.startActivity(
                     Intent(Settings.Panel.ACTION_VOLUME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
-                return true
+                scheduleRefresh()
+                return "panel"
             }
         }
         return runCatching {
             activityContext.startActivity(
                 Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
-            true
-        }.getOrDefault(false)
+            scheduleRefresh()
+            "bluetooth"
+        }.getOrDefault("failed")
     }
 
     fun openBluetoothSettings(activityContext: Context) {

@@ -19,6 +19,7 @@ import java.net.URL
 
 /**
  * Serverless In-App Updater via GitHub Releases + Android FileProvider APK Installer.
+ * Prioritizes Native universal APK (never downgrading to legacy Flutter arm64) and matches ABI cleanly.
  */
 class ApkUpdateService(
     private val context: Context,
@@ -58,6 +59,16 @@ class ApkUpdateService(
         prefs.skippedUpdateVersion = version
     }
 
+    fun getCachedApkIfReady(fileName: String, expectedBytes: Long): File? {
+        val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val dest = File(context.cacheDir, safeName)
+        if (!dest.exists()) return null
+        if (expectedBytes > 0L) {
+            return if (dest.length() == expectedBytes) dest else null
+        }
+        return if (dest.length() > 500_000L) dest else null
+    }
+
     suspend fun downloadApk(
         url: String,
         fileName: String,
@@ -67,7 +78,7 @@ class ApkUpdateService(
         val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val dest = File(context.cacheDir, safeName)
         if (dest.exists() && expectedBytes > 0L && dest.length() == expectedBytes) {
-            onProgress(1f)
+            withContext(Dispatchers.Main) { onProgress(1f) }
             return@withContext dest
         }
         val tmp = File(context.cacheDir, "$safeName.part")
@@ -78,10 +89,12 @@ class ApkUpdateService(
                 readTimeout = 25_000
                 instanceFollowRedirects = true
             }
+            var received = 0L
+            var total = expectedBytes
             try {
                 if (conn.responseCode !in 200..299) return@withContext null
-                val total = if (conn.contentLengthLong > 0L) conn.contentLengthLong else expectedBytes
-                var received = 0L
+                if (conn.contentLengthLong > 0L) total = conn.contentLengthLong
+                var lastReportMs = 0L
                 conn.inputStream.use { input ->
                     FileOutputStream(tmp).use { out ->
                         val buf = ByteArray(16_384)
@@ -90,7 +103,12 @@ class ApkUpdateService(
                             if (r <= 0) break
                             out.write(buf, 0, r)
                             received += r
-                            if (total > 0L) onProgress((received.toFloat() / total.toFloat()).coerceIn(0f, 0.99f))
+                            val now = System.currentTimeMillis()
+                            if (total > 0L && now - lastReportMs >= 80L) {
+                                lastReportMs = now
+                                val p = (received.toFloat() / total.toFloat()).coerceIn(0f, 0.99f)
+                                withContext(Dispatchers.Main) { onProgress(p) }
+                            }
                         }
                         out.flush()
                     }
@@ -98,9 +116,14 @@ class ApkUpdateService(
             } finally {
                 conn.disconnect()
             }
+            val validSize = if (total > 0L) received >= (total * 0.98).toLong() else received > 500_000L
+            if (!validSize) {
+                tmp.delete()
+                return@withContext null
+            }
             if (dest.exists()) dest.delete()
             tmp.renameTo(dest)
-            onProgress(1f)
+            withContext(Dispatchers.Main) { onProgress(1f) }
             dest
         } catch (_: Exception) {
             tmp.delete()
@@ -148,10 +171,17 @@ class ApkUpdateService(
         }
         if (apks.isEmpty()) return null
 
-        val zunifyG = apks.firstOrNull { it.optString("name").contains("zunifyg", true) }
+        val isArm64 = Build.SUPPORTED_ABIS.any { it.contains("arm64", true) }
+        val zunifyGList = apks.filter { it.optString("name").contains("zunifyg", true) }
+        val zunifyG = zunifyGList.firstOrNull { it.optString("name").contains("native", true) }
+            ?: (if (isArm64) zunifyGList.firstOrNull { it.optString("name").contains("arm64", true) } else null)
+            ?: zunifyGList.firstOrNull { it.optString("name").contains("universal", true) }
+            ?: zunifyGList.firstOrNull()
+
         val mainApks = apks.filterNot { it.optString("name").contains("zunifyg", true) }
-        val preferred = mainApks.firstOrNull { it.optString("name").contains("arm64", true) }
-            ?: mainApks.firstOrNull { it.optString("name").contains("native", true) }
+        val preferred = mainApks.firstOrNull { it.optString("name").contains("native", true) }
+            ?: (if (isArm64) mainApks.firstOrNull { it.optString("name").contains("arm64", true) } else null)
+            ?: mainApks.firstOrNull { it.optString("name").contains("universal", true) }
             ?: mainApks.firstOrNull()
             ?: apks.first()
 

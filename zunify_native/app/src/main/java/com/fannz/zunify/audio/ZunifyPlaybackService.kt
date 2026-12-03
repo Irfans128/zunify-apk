@@ -39,9 +39,11 @@ class ZunifyPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        mediaSession = MediaSession.Builder(this, app.playback.forwardingPlayer)
+        val session = MediaSession.Builder(this, app.playback.forwardingPlayer)
             .setSessionActivity(pi)
             .build()
+        mediaSession = session
+        addSession(session)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -55,8 +57,12 @@ class ZunifyPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        mediaSession?.release()
+        mediaSession?.let {
+            removeSession(it)
+            it.release()
+        }
         mediaSession = null
+        ZunifyApp.get(applicationContext).playback.onServiceDestroyed()
         super.onDestroy()
     }
 }

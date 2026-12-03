@@ -41,7 +41,7 @@ class ZunifyDspEngine(
 ) {
     data class DspUiState(
         val eqEnabled: Boolean = false,
-        val presetName: String = "Flat",
+        val presetName: String = "Normal",
         val bandsMb: List<Int> = listOf(0, 0, 0, 0, 0),
         val bassBoost: Int = 0,
         val virtualizer: Int = 0,
@@ -66,7 +66,7 @@ class ZunifyDspEngine(
         if (it.size == 5) it else intArrayOf(0, 0, 0, 0, 0)
     }
     private var eqEnabledState = prefs.eqEnabled
-    private var presetNameState = prefs.eqPresetName
+    private var presetNameState = if (prefs.eqPresetName.equals("Flat", true)) "Normal" else prefs.eqPresetName
     private var bassBoostState = prefs.bassBoostStrength
     private var virtualizerState = prefs.virtualizerStrength
     private var loudnessEnabledState = prefs.loudnessNormEnabled
@@ -76,6 +76,12 @@ class ZunifyDspEngine(
 
     private val _state = MutableStateFlow(buildUiState())
     val state: StateFlow<DspUiState> = _state.asStateFlow()
+
+    init {
+        if (bitPerfectState) {
+            setBitPerfectUsbDac(true)
+        }
+    }
 
     @Synchronized
     fun bindToSession(sessionId: Int) {
@@ -205,13 +211,13 @@ class ZunifyDspEngine(
     @Synchronized
     fun resetAll() {
         eqEnabledState = false
-        presetNameState = "Flat"
+        presetNameState = "Normal"
         for (i in 0 until 5) bandLevelsMb[i] = 0
         bassBoostState = 0
         virtualizerState = 0
         stereoBalanceState = 0f
         prefs.eqEnabled = false
-        prefs.eqPresetName = "Flat"
+        prefs.eqPresetName = "Normal"
         prefs.eqBandsMb = listOf(0, 0, 0, 0, 0)
         prefs.bassBoostStrength = 0
         prefs.virtualizerStrength = 0
@@ -220,6 +226,7 @@ class ZunifyDspEngine(
         emitState()
     }
 
+    @Synchronized
     fun setBitPerfectUsbDac(enabled: Boolean) {
         bitPerfectState = enabled
         prefs.bitPerfectDacEnabled = enabled
@@ -244,6 +251,7 @@ class ZunifyDspEngine(
         emitState()
     }
 
+    @Synchronized
     fun refreshStatus() {
         emitState()
     }
@@ -259,6 +267,7 @@ class ZunifyDspEngine(
     @Synchronized
     fun releaseEffects() {
         if (currentSessionId > 0) broadcastAudioSession(currentSessionId, open = false)
+        currentSessionId = -1
         runCatching { equalizer?.release() }
         runCatching { bassBoost?.release() }
         runCatching { virtualizer?.release() }
@@ -286,30 +295,30 @@ class ZunifyDspEngine(
         val cutoffs = floatArrayOf(120f, 450f, 1800f, 6800f, 20000f)
         var hwEqWorks = false
 
+        var hwBassWorks = false
+        bassBoost?.let { bb ->
+            runCatching {
+                val str = bassBoostState.coerceIn(0, 1000).toShort()
+                val wantBb = eqEnabledState && str > 0
+                if (bb.strengthSupported) {
+                    bb.setStrength(if (wantBb) str else 0)
+                    val rc = bb.setEnabled(wantBb)
+                    hwBassWorks = !wantBb || (rc == AudioEffect.SUCCESS && bb.enabled)
+                } else {
+                    bb.enabled = false
+                }
+            }
+        }
+
+        val eff = bandLevelsMb.copyOf()
+        if (!hwBassWorks && eqEnabledState && bassBoostState > 0) {
+            val norm = bassBoostState / 1000f
+            eff[0] = (eff[0] + (norm * 520f).toInt()).coerceIn(-1500, 1500)
+            eff[1] = (eff[1] + (norm * 240f).toInt()).coerceIn(-1500, 1500)
+        }
+
         equalizer?.let { eq ->
             runCatching {
-                var hwBassWorks = false
-                bassBoost?.let { bb ->
-                    runCatching {
-                        val str = bassBoostState.coerceIn(0, 1000).toShort()
-                        val wantBb = eqEnabledState && str > 0
-                        if (bb.strengthSupported) {
-                            bb.setStrength(if (wantBb) str else 0)
-                            val rc = bb.setEnabled(wantBb)
-                            hwBassWorks = !wantBb || (rc == AudioEffect.SUCCESS && bb.enabled)
-                        } else {
-                            bb.enabled = false
-                        }
-                    }
-                }
-
-                val eff = bandLevelsMb.copyOf()
-                if (!hwBassWorks && eqEnabledState && bassBoostState > 0) {
-                    val norm = bassBoostState / 1000f
-                    eff[0] = (eff[0] + (norm * 520f).toInt()).coerceIn(-1500, 1500)
-                    eff[1] = (eff[1] + (norm * 240f).toInt()).coerceIn(-1500, 1500)
-                }
-
                 val rc = eq.setEnabled(eqEnabledState)
                 val ok = !eqEnabledState || (rc == AudioEffect.SUCCESS && eq.enabled)
                 if (ok) {

@@ -1,6 +1,9 @@
 package com.fannz.zunify.ui.screens
 
+import android.graphics.BitmapFactory
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Usb
@@ -50,6 +54,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -57,6 +62,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,8 +74,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +96,7 @@ import com.fannz.zunify.ui.sheets.EqualizerBottomSheet
 import com.fannz.zunify.ui.sheets.UpdateBottomSheet
 import com.fannz.zunify.ui.theme.LocalZunifyColors
 import com.fannz.zunify.ui.theme.ZunifySurface
+import com.fannz.zunify.ui.theme.brutalHardShadow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -322,15 +333,18 @@ fun SettingsScreen(
 
                     // Auto Adaptive Network Quality Card
                     val isAuto = pb.qualityTier == AudioQualityTier.AUTO
-                    val qAccent = if (c.isIpod) Color(0xFF2563EB) else c.accent
-                    val onQ = if (qAccent.luminance() > 0.45f) Color(0xFF111111) else Color.White
-                    val autoShape = RoundedCornerShape(if (c.isBrutal) 11.dp else 14.dp)
+                    val qAccent = c.uiAccent
+                    val onQ = c.onAccent
+                    val autoR = if (c.isBrutal) 11.dp else 14.dp
+                    val autoShape = RoundedCornerShape(autoR)
+                    val autoOuter = if (c.isBrutal) Modifier.brutalHardShadow(2.4.dp, autoR, c.brutalShadow) else Modifier
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(autoOuter)
                             .clip(autoShape)
-                            .background(if (isAuto) qAccent else c.subtleFill)
-                            .border(BorderStroke(1.dp, if (isAuto) qAccent else c.divider), autoShape)
+                            .background(if (isAuto) qAccent else if (c.isBrutal) c.cardBg else if (c.isIpod && c.isLightCanvas) Color(0xFFE3E9F0) else c.subtleFill)
+                            .border(BorderStroke(if (c.isBrutal) 1.8.dp else 1.dp, if (c.isBrutal) c.brutalBorder else if (isAuto) qAccent else c.divider), autoShape)
                             .clickable { app.playback.setQualityTier(AudioQualityTier.AUTO) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -365,13 +379,16 @@ fun SettingsScreen(
                             Triple(AudioQualityTier.LOSSLESS, "Lossless", "FLAC")
                         ).forEach { (tier, lbl, sub) ->
                             val sel = pb.qualityTier == tier
-                            val sh = RoundedCornerShape(12.dp)
+                            val qr = if (c.isBrutal) 10.dp else 12.dp
+                            val sh = RoundedCornerShape(qr)
+                            val qOuter = if (c.isBrutal) Modifier.brutalHardShadow(2.2.dp, qr, c.brutalShadow) else Modifier
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
+                                    .then(qOuter)
                                     .clip(sh)
-                                    .background(if (sel) qAccent else c.subtleFill)
-                                    .border(1.dp, if (sel) qAccent else c.divider, sh)
+                                    .background(if (sel) qAccent else if (c.isBrutal) c.cardBg else if (c.isIpod && c.isLightCanvas) Color(0xFFE3E9F0) else c.subtleFill)
+                                    .border(if (c.isBrutal) 1.7.dp else 1.dp, if (c.isBrutal) c.brutalBorder else if (sel) qAccent else c.divider, sh)
                                     .clickable { app.playback.setQualityTier(tier) }
                                     .padding(vertical = 9.dp, horizontal = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
@@ -381,6 +398,16 @@ fun SettingsScreen(
                             }
                         }
                     }
+
+                    Spacer(Modifier.height(8.dp))
+                    val qHelper = when (pb.qualityTier) {
+                        AudioQualityTier.AUTO -> "Mode Auto memilih Tinggi di Wi-Fi, Standar di 4G/5G stabil, dan Rendah saat sinyal lemah."
+                        AudioQualityTier.LOSSLESS -> "Memutar FLAC 16/24-bit dari katalog Hi-Fi; otomatis fallback ke Tinggi AAC+ jika lagu belum tersedia."
+                        AudioQualityTier.HIGH -> "Kualitas tinggi jernih (AAC+/Opus) — ideal untuk TWS dan earphone kabel."
+                        AudioQualityTier.STANDARD -> "Kualitas seimbang (128 kbps) untuk pemakaian kuota harian."
+                        AudioQualityTier.LOW -> "Hemat kuota maksimal (~64 kbps), lancar bahkan di jaringan terbatas."
+                    }
+                    Text(qHelper, color = c.textMuted, fontSize = 11.sp, lineHeight = 15.5.sp)
 
                     Spacer(Modifier.height(10.dp))
                     HorizontalDivider(color = c.divider, thickness = 0.7.dp)
@@ -484,10 +511,25 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Creator Signature
+        // 5. Creator Signature with bundled 20x20 Zunify App Logo (matching Flutter!)
         item {
+            val ctx = LocalContext.current
+            val logoBmp = remember {
+                runCatching { ctx.assets.open("images/zunify_logo.png").use { BitmapFactory.decodeStream(it) } }.getOrNull()
+            }
             Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(AppInfo.CREATOR_SIGNATURE, color = c.textSecondary, fontSize = 12.2.sp, fontWeight = FontWeight.ExtraBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (logoBmp != null) {
+                        Image(
+                            bitmap = logoBmp.asImageBitmap(),
+                            contentDescription = "Zunify",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(20.dp).clip(RoundedCornerShape(6.dp))
+                        )
+                        Spacer(Modifier.width(7.dp))
+                    }
+                    Text(AppInfo.CREATOR_SIGNATURE, color = c.textSecondary, fontSize = 12.2.sp, fontWeight = FontWeight.ExtraBold)
+                }
                 Spacer(Modifier.height(3.dp))
                 Text(AppInfo.CREATOR_CONTACT, color = c.textMuted, fontSize = 11.2.sp, fontWeight = FontWeight.SemiBold)
             }
@@ -600,15 +642,28 @@ private fun QuickThemeTile(
     modifier: Modifier = Modifier
 ) {
     val c = LocalZunifyColors.current
-    val shape = RoundedCornerShape(if (c.isBrutal) 11.dp else 14.dp)
-    val bg = if (selected) c.uiAccent.copy(alpha = if (c.isLightCanvas) 0.14f else 0.18f) else c.subtleFill
-    val borderCol = if (selected) c.uiAccent else c.divider
+    val r = if (c.isBrutal) 11.dp else 14.dp
+    val shape = RoundedCornerShape(r)
+    val bg = when {
+        c.isBrutal && selected -> lerp(c.cardBg, c.uiAccent, 0.28f)
+        c.isBrutal -> c.cardBg
+        selected -> c.uiAccent.copy(alpha = if (c.isLightCanvas) 0.14f else 0.18f)
+        c.isIpod && c.isLightCanvas -> Color(0xFFE7ECF2)
+        else -> c.subtleFill
+    }
+    val borderCol = when {
+        c.isBrutal -> c.brutalBorder
+        selected -> c.uiAccent
+        else -> c.divider
+    }
+    val outer = if (c.isBrutal && selected) Modifier.brutalHardShadow(2.2.dp, r, c.brutalShadow) else Modifier
 
     Column(
         modifier = modifier
+            .then(outer)
             .clip(shape)
             .background(bg)
-            .border(BorderStroke(if (selected) 1.6.dp else 0.9.dp, borderCol), shape)
+            .border(BorderStroke(if (c.isBrutal && selected) 2.2.dp else if (selected) 1.6.dp else 0.9.dp, borderCol), shape)
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -636,9 +691,10 @@ private fun QuickThemeTile(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .size(16.dp)
+                        .size(17.dp)
                         .clip(CircleShape)
-                        .background(c.uiAccent),
+                        .background(c.uiAccent)
+                        .border(1.5.dp, c.cardBg, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Rounded.Check, null, tint = c.onAccent, modifier = Modifier.size(10.dp))
@@ -845,6 +901,8 @@ private fun PlaybackProSheet(app: ZunifyApp, onDismiss: () -> Unit) {
     val pb by app.playback.state.collectAsState()
     val dsp by app.dspEngine.state.collectAsState()
 
+    LaunchedEffect(Unit) { app.dspEngine.refreshStatus() }
+
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.sheetBg) {
         Column(
             modifier = Modifier
@@ -854,7 +912,17 @@ private fun PlaybackProSheet(app: ZunifyApp, onDismiss: () -> Unit) {
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("Pemutaran & Audio Pro", color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Black)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Pemutaran & Audio Pro", color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.uiAccent.copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text("Dual-Deck DSP", color = c.uiAccentText, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                }
+            }
 
             Column {
                 Text("Automix Crossfade", color = c.textSecondary, fontSize = 12.2.sp, fontWeight = FontWeight.Bold)
@@ -877,6 +945,18 @@ private fun PlaybackProSheet(app: ZunifyApp, onDismiss: () -> Unit) {
             ToggleRow("Normalisasi Volume (Auto-Gain)", "Jaga volume lagu FLAC & lama tetap seimbang", dsp.loudnessEnabled) {
                 app.dspEngine.setLoudnessNorm(it)
             }
+            if (dsp.loudnessEnabled) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(250 to "Lembut +2.5dB", 350 to "Seimbang +3.5dB", 550 to "Kuat +5.5dB").forEach { (gain, lbl) ->
+                        ZunifyPillButton(
+                            label = lbl,
+                            active = dsp.loudnessGainMb == gain,
+                            onClick = { app.dspEngine.setLoudnessNorm(true, gain) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
             ToggleRow("Prioritas Hi-Res 24-bit (DASH)", "Coba FLAC 24-bit dulu saat mode Lossless aktif", pb.hiRes24Bit) {
                 app.playback.setHiRes24Bit(it)
             }
@@ -886,13 +966,17 @@ private fun PlaybackProSheet(app: ZunifyApp, onDismiss: () -> Unit) {
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text("USB DAC Bit-Perfect", color = c.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
+                        val khz = dsp.usbDacStatus.maxSampleRate / 1000
                         val sub = when {
                             !dsp.usbDacStatus.supportedApi -> "Memerlukan Android 14+ & USB Audio DAC"
                             !dsp.usbDacStatus.usbConnected -> "Colokkan USB DAC eksternal untuk bypass mixer"
-                            dsp.usbDacStatus.bitPerfectActive -> "Aktif di ${dsp.usbDacStatus.dacName}"
-                            else -> "${dsp.usbDacStatus.dacName} terdeteksi"
+                            dsp.usbDacStatus.bitPerfectActive -> "Aktif di ${dsp.usbDacStatus.dacName} (hingga ${khz} kHz Bit-Perfect)"
+                            else -> "${dsp.usbDacStatus.dacName} terdeteksi (${khz} kHz)"
                         }
                         Text(sub, color = c.textMuted, fontSize = 11.2.sp)
+                    }
+                    IconButton(onClick = { app.dspEngine.refreshStatus() }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Refresh, "Refresh DAC", tint = c.textMuted, modifier = Modifier.size(18.dp))
                     }
                     Switch(
                         checked = dsp.bitPerfectEnabled,
@@ -924,6 +1008,7 @@ private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onCheck
 @Composable
 private fun SmartCacheSheet(app: ZunifyApp, onDismiss: () -> Unit) {
     val c = LocalZunifyColors.current
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val stats by app.smartCache.stats.collectAsState()
 
@@ -962,13 +1047,29 @@ private fun SmartCacheSheet(app: ZunifyApp, onDismiss: () -> Unit) {
                     )
                 }
             }
-            ZunifyPillButton(
-                label = if (stats.usedBytes > 0L) "Bersihkan Cache (${stats.formattedUsage})" else "Cache Sudah Bersih",
-                activeColor = Color(0xFFEF4444),
-                active = stats.usedBytes > 0L,
-                onClick = { if (stats.usedBytes > 0L) scope.launch { app.smartCache.clearAllCache() } },
-                modifier = Modifier.fillMaxWidth().height(42.dp)
-            )
+            val hasCache = stats.usedBytes > 0L
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (hasCache) Color(0x22EF4444) else c.subtleFill)
+                    .border(1.2.dp, if (hasCache) Color(0xFFEF4444) else c.divider, RoundedCornerShape(14.dp))
+                    .clickable(enabled = hasCache) {
+                        scope.launch {
+                            app.smartCache.clearAllCache()
+                            Toast.makeText(ctx, "Smart Audio Cache berhasil dibersihkan!", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (hasCache) "Bersihkan Semua Cache (${stats.formattedUsage})" else "Cache Sudah Bersih",
+                    color = if (hasCache) Color(0xFFEF4444) else c.textMuted,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
         }
     }
 }
