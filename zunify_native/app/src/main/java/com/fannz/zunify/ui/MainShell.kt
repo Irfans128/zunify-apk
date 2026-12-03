@@ -1,10 +1,14 @@
 package com.fannz.zunify.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,7 +24,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,18 +59,37 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fannz.zunify.ZunifyApp
+import com.fannz.zunify.model.AppInfo
+import com.fannz.zunify.model.Song
 import com.fannz.zunify.model.UiThemeMode
+import com.fannz.zunify.model.UpdateInfo
+import com.fannz.zunify.ui.components.SongActionBottomSheet
 import com.fannz.zunify.ui.components.ZunifyArtwork
+import com.fannz.zunify.ui.player.NowPlayingScreen
+import com.fannz.zunify.ui.screens.ArtistProfileScreen
+import com.fannz.zunify.ui.screens.HomeScreen
+import com.fannz.zunify.ui.screens.LibraryScreen
+import com.fannz.zunify.ui.screens.SearchScreen
+import com.fannz.zunify.ui.screens.SettingsScreen
 import com.fannz.zunify.ui.screens.TasteOnboardingScreen
+import com.fannz.zunify.ui.screens.ThemeStudioScreen
 import com.fannz.zunify.ui.screens.WelcomeOnboardingScreen
+import com.fannz.zunify.ui.sheets.QrisDonationSheet
+import com.fannz.zunify.ui.sheets.ShareCardSheet
+import com.fannz.zunify.ui.sheets.UpdateBottomSheet
+import com.fannz.zunify.ui.sheets.WeeklyRapotSheet
+import com.fannz.zunify.ui.sheets.WhatsNewV3Sheet
+import com.fannz.zunify.ui.sheets.ZidnyBirthdayDialog
+import com.fannz.zunify.ui.sheets.shouldShowZidnyBirthdayGreeting
 import com.fannz.zunify.ui.theme.LocalZunifyColors
 import com.fannz.zunify.ui.theme.ZunifyBackdrop
+import kotlinx.coroutines.delay
 
 /**
- * Root Navigation Shell for Zunify v3.0.0 Native:
- * - Seamless Onboarding -> Selera Musik -> Main 4-Tab Shell
- * - Lazy Tab Rendering (tabs mount only when first opened -> faster cold start & lower RAM!)
- * - Unified Floating Capsule Dock (Live Mini-Player + Slim 4-Tab Bar)
+ * Complete Root Shell for Zunify v3.0.0 Native (Kotlin + Jetpack Compose + Media3):
+ * - Welcome Onboarding -> Selera Musik -> 4-Tab Lazy Shell + Unified Floating Capsule Dock
+ * - Smooth slide-up Now Playing (3 Themes including Classic iPod), Artist Profile, Theme Studio,
+ *   Weekly Rapot, Share Card, Zidny Birthday Greeting (10 Dec 2026, cutoff > 13 Dec), What's New, QRIS & Updater.
  */
 @Composable
 fun ZunifyRootShell(app: ZunifyApp) {
@@ -95,62 +118,197 @@ fun ZunifyRootShell(app: ZunifyApp) {
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showNowPlaying by remember { mutableStateOf(false) }
+    var openArtist by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    var showThemeStudio by remember { mutableStateOf(false) }
+    var showTasteEditor by remember { mutableStateOf(false) }
+    var showRapot by remember { mutableStateOf(false) }
+    var showWhatsNew by remember { mutableStateOf(false) }
+    var showQris by remember { mutableStateOf(false) }
+    var showZidnyDialog by remember { mutableStateOf(false) }
+    var shareCardSong by remember { mutableStateOf<Song?>(null) }
+    var actionSheetTarget by remember { mutableStateOf<Pair<Song, String?>?>(null) }
+    var pendingUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+
+    // Startup sequence: Zidny Birthday (<= 13 Dec 2026) -> What's New v3.0.0 -> Silent Update Check
+    LaunchedEffect(Unit) {
+        delay(1200L)
+        if (shouldShowZidnyBirthdayGreeting(app)) {
+            showZidnyDialog = true
+        } else if (app.prefs.seenWhatsNewVersion != AppInfo.VERSION) {
+            app.prefs.seenWhatsNewVersion = AppInfo.VERSION
+            showWhatsNew = true
+        }
+        val upd = app.updateService.checkForUpdate(manual = false)
+        if (upd != null) pendingUpdate = upd
+    }
+
+    // Intercept system back button cleanly for full-screen overlays
+    BackHandler(
+        enabled = showNowPlaying || openArtist != null || showThemeStudio || showTasteEditor || selectedTab != 0
+    ) {
+        when {
+            showNowPlaying -> showNowPlaying = false
+            showThemeStudio -> showThemeStudio = false
+            showTasteEditor -> showTasteEditor = false
+            openArtist != null -> openArtist = null
+            selectedTab != 0 -> selectedTab = 0
+        }
+    }
 
     ZunifyBackdrop {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Active tab with smooth lightweight fade transition
+            // 1. Primary 4-Tab Content (Lazy mount per tab for fast cold start & minimal RAM!)
             AnimatedContent(
                 targetState = selectedTab,
-                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
                 label = "main_tabs",
                 modifier = Modifier.fillMaxSize()
             ) { tab ->
                 when (tab) {
-                    0 -> Phase2PlaceholderTab("Beranda", "Halo ${lib.username} — Tahap 3 akan mengisi Beranda lengkap")
-                    1 -> Phase2PlaceholderTab("Cari", "Tahap 3 akan mengisi Pencarian Lagu, Lirik & Suara")
-                    2 -> Phase2PlaceholderTab("Koleksi", "${lib.favorites.size} Disukai • ${lib.playlists.size} Playlist")
-                    else -> Phase2PlaceholderTab("Pengaturan", "Tahap 5 akan mengisi Tampilan & Personalisasi rombakan baru")
+                    0 -> HomeScreen(
+                        app = app,
+                        onOpenRapot = { showRapot = true },
+                        onOpenArtist = { name, bid -> openArtist = name to bid },
+                        onOpenSongActions = { song -> actionSheetTarget = song to null }
+                    )
+                    1 -> SearchScreen(
+                        app = app,
+                        onOpenArtist = { name, bid -> openArtist = name to bid },
+                        onOpenSongActions = { song -> actionSheetTarget = song to null }
+                    )
+                    2 -> LibraryScreen(
+                        app = app,
+                        onOpenSongActions = { song, plId -> actionSheetTarget = song to plId }
+                    )
+                    else -> SettingsScreen(
+                        app = app,
+                        onOpenThemeStudio = { showThemeStudio = true },
+                        onOpenTasteEditor = { showTasteEditor = true },
+                        onOpenWhatsNew = { showWhatsNew = true },
+                        onOpenQris = { showQris = true }
+                    )
                 }
             }
 
-            // Unified Floating Dynamic Capsule Dock
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                UnifiedFloatingDock(
+            // 2. Full-Screen Artist Profile Overlay (still shows floating dock below!)
+            openArtist?.let { (name, bid) ->
+                ArtistProfileScreen(
                     app = app,
-                    selectedTab = selectedTab,
-                    hasCurrentSong = pb.currentSong != null,
-                    onSelectTab = { selectedTab = it },
-                    onOpenNowPlaying = { showNowPlaying = true }
+                    artistName = name,
+                    browseId = bid,
+                    onBack = { openArtist = null },
+                    onOpenSongActions = { song -> actionSheetTarget = song to null }
+                )
+            }
+
+            // 3. Unified Floating Dynamic Capsule Dock
+            if (!showThemeStudio && !showTasteEditor) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    UnifiedFloatingDock(
+                        app = app,
+                        selectedTab = selectedTab,
+                        hasCurrentSong = pb.currentSong != null,
+                        onSelectTab = {
+                            openArtist = null
+                            selectedTab = it
+                        },
+                        onOpenNowPlaying = { showNowPlaying = true }
+                    )
+                }
+            }
+
+            // 4. Full-Screen Theme Studio Overlay
+            AnimatedVisibility(
+                visible = showThemeStudio,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(140))
+            ) {
+                ThemeStudioScreen(app = app, onBack = { showThemeStudio = false })
+            }
+
+            // 5. Full-Screen Taste Editor Overlay
+            AnimatedVisibility(
+                visible = showTasteEditor,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(140))
+            ) {
+                TasteOnboardingScreen(
+                    ytMusic = app.ytMusic,
+                    initialArtists = lib.tasteSeedArtists,
+                    initialSongs = lib.tasteSeedSongs,
+                    isEditingFromSettings = true,
+                    onSave = { a, s ->
+                        app.library.saveTastePreferences(a, s)
+                        showTasteEditor = false
+                    },
+                    onSkipOrBack = { showTasteEditor = false }
+                )
+            }
+
+            // 6. Full-Screen Slide-Up Now Playing Overlay (Liquid Glass / Neo-Brutalism / Classic iPod)
+            AnimatedVisibility(
+                visible = showNowPlaying && pb.currentSong != null,
+                enter = slideInVertically(tween(260)) { it } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(140))
+            ) {
+                NowPlayingScreen(
+                    app = app,
+                    onDismiss = { showNowPlaying = false },
+                    onOpenArtist = { name, bid ->
+                        showNowPlaying = false
+                        openArtist = name to bid
+                    },
+                    onOpenShareCard = { song -> shareCardSong = song }
                 )
             }
         }
     }
-}
 
-@Composable
-private fun Phase2PlaceholderTab(title: String, subtitle: String) {
-    val c = LocalZunifyColors.current
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 16.dp)
-    ) {
-        Text(
-            text = title,
-            color = c.textPrimary,
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = (-0.7).sp
+    // --- Global Modals & Bottom Sheets ---
+    actionSheetTarget?.let { (song, plId) ->
+        SongActionBottomSheet(
+            song = song,
+            isFavorite = lib.isFavorite(song.videoId),
+            isDownloaded = lib.isDownloaded(song.videoId),
+            playlists = lib.playlists,
+            canRemoveFromPlaylist = plId != null,
+            onDismiss = { actionSheetTarget = null },
+            onPlayNext = { app.playback.playNextInQueue(song) },
+            onAddToQueue = { app.playback.addToQueue(song) },
+            onToggleFavorite = { app.library.toggleFavorite(song) },
+            onDownloadToggle = {
+                if (lib.isDownloaded(song.videoId)) app.library.deleteDownload(song.videoId)
+                else app.library.downloadSong(song)
+            },
+            onAddToPlaylist = { targetId -> app.library.addSongToPlaylist(targetId, song) },
+            onCreatePlaylistWithSong = { name -> app.library.createPlaylist(name, song) },
+            onOpenArtist = { openArtist = song.artist to song.browseId },
+            onRemoveFromPlaylist = plId?.let { id -> { app.library.removeSongFromPlaylist(id, song.videoId) } }
         )
-        Spacer(Modifier.height(6.dp))
-        Text(text = subtitle, color = c.textMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+
+    if (showRapot) WeeklyRapotSheet(app = app, onDismiss = { showRapot = false })
+    if (showWhatsNew) WhatsNewV3Sheet(onDismiss = { showWhatsNew = false })
+    if (showQris) QrisDonationSheet(onDismiss = { showQris = false })
+    shareCardSong?.let { s -> ShareCardSheet(app = app, song = s, onDismiss = { shareCardSong = null }) }
+    pendingUpdate?.let { u -> UpdateBottomSheet(app = app, info = u, onDismiss = { pendingUpdate = null }) }
+    if (showZidnyDialog) {
+        ZidnyBirthdayDialog(
+            onDismiss = {
+                app.prefs.seenZidnyBirthday2026 = true
+                showZidnyDialog = false
+                if (app.prefs.seenWhatsNewVersion != AppInfo.VERSION) {
+                    app.prefs.seenWhatsNewVersion = AppInfo.VERSION
+                    showWhatsNew = true
+                }
+            }
+        )
     }
 }
 
@@ -203,9 +361,7 @@ private fun MiniPlayerBar(
 ) {
     val c = LocalZunifyColors.current
     val pb by app.playback.state.collectAsState()
-    val posMs by app.playback.positionMs.collectAsState()
     val song = pb.currentSong ?: return
-    val ratio = if (pb.durationMs > 0L) (posMs.toFloat() / pb.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 
     Column(modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenNowPlaying)) {
         Row(
@@ -260,13 +416,21 @@ private fun MiniPlayerBar(
                 Icon(Icons.Rounded.SkipNext, contentDescription = "Berikutnya", tint = c.textPrimary, modifier = Modifier.size(22.dp))
             }
         }
-        LinearProgressIndicator(
-            progress = { ratio },
-            color = c.uiAccent,
-            trackColor = c.divider.copy(alpha = 0.35f),
-            modifier = Modifier.fillMaxWidth().height(2.dp)
-        )
+        MiniPlayerProgressBar(app = app, durationMs = pb.durationMs)
     }
+}
+
+@Composable
+private fun MiniPlayerProgressBar(app: ZunifyApp, durationMs: Long) {
+    val c = LocalZunifyColors.current
+    val posMs by app.playback.positionMs.collectAsState()
+    val ratio = if (durationMs > 0L) (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    LinearProgressIndicator(
+        progress = { ratio },
+        color = c.uiAccent,
+        trackColor = c.divider.copy(alpha = 0.35f),
+        modifier = Modifier.fillMaxWidth().height(2.dp)
+    )
 }
 
 private data class NavTabDef(val icon: ImageVector, val label: String)
