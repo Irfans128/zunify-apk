@@ -87,9 +87,10 @@ class RapotDatabase(context: Context) : SQLiteOpenHelper(
                         // Dart/ISO weekday: 1=Mon .. 7=Sun
                         val dow = cal.get(Calendar.DAY_OF_WEEK)
                         val weekday = if (dow == Calendar.SUNDAY) 7 else dow - 1
+                        val vid = c.getString(0) ?: continue
                         val thumb = c.getString(3).orEmpty()
                         val cv = ContentValues().apply {
-                            put("videoId", c.getString(0) ?: continue)
+                            put("videoId", vid)
                             put("title", c.getString(1) ?: "Unknown")
                             put("artist", c.getString(2) ?: "Unknown Artist")
                             put("thumbnailUrl", thumb)
