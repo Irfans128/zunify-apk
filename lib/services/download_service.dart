@@ -92,24 +92,25 @@ class DownloadService {
         if (totalBytes > maxBytes) return null;
 
         int receivedBytes = 0;
-        sink = tempFile.openWrite();
+        final activeSink = tempFile.openWrite();
+        sink = activeSink;
 
         await for (final chunk
             in streamedResponse.stream.timeout(const Duration(seconds: 25))) {
           receivedBytes += chunk.length;
           if (receivedBytes > maxBytes) {
-            await sink.close();
+            await activeSink.close();
             sink = null;
             if (await tempFile.exists()) await tempFile.delete();
             return null;
           }
-          sink.add(chunk);
+          activeSink.add(chunk);
           if (totalBytes > 0) {
             onProgress?.call((receivedBytes / totalBytes).clamp(0.0, 0.95));
           }
         }
-        await sink.flush();
-        await sink.close();
+        await activeSink.flush();
+        await activeSink.close();
         sink = null;
 
         // Reject empty or truncated partial downloads so corrupt tracks never enter offline vault

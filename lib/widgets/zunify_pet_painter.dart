@@ -932,7 +932,7 @@ class ZunifyPetPainter extends CustomPainter {
   void _drawStarBow(Canvas canvas, double s, Color outlineColor, double strokeW) {
     final cx = s * 0.65;
     final cy = s * 0.34;
-    final bowColor = const Color(0xFFF472B6);
+    const bowColor = Color(0xFFF472B6);
     final out = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = (strokeW * 0.75).clamp(0.9, 2.0)
@@ -1218,16 +1218,16 @@ class ZunifyPetPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant ZunifyPetPainter old) {
-    return old.phase != phase ||
-        old.species != species ||
-        old.accessory != accessory ||
-        old.mood != mood ||
-        old.style != style ||
-        old.accentColor != accentColor ||
-        old.brutalBorderColor != brutalBorderColor ||
-        old.isLightCanvas != isLightCanvas ||
-        old.isOled != isOled ||
-        old.showParticles != showParticles;
+  bool shouldRepaint(covariant ZunifyPetPainter oldDelegate) {
+    return oldDelegate.phase != phase ||
+        oldDelegate.species != species ||
+        oldDelegate.accessory != accessory ||
+        oldDelegate.mood != mood ||
+        oldDelegate.style != style ||
+        oldDelegate.accentColor != accentColor ||
+        oldDelegate.brutalBorderColor != brutalBorderColor ||
+        oldDelegate.isLightCanvas != isLightCanvas ||
+        oldDelegate.isOled != isOled ||
+        oldDelegate.showParticles != showParticles;
   }
 }
