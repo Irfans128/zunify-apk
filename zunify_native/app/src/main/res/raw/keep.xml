@@ -1,3 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@drawable/ic_stat_zunify,@mipmap/ic_launcher,@mipmap/ic_launcher_round,@xml/file_paths,@font/plus_jakarta_sans_*" />

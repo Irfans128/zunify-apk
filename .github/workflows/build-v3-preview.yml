@@ -6,8 +6,6 @@ on:
     paths-ignore:
       - 'announcements.json'
       - 'announcements/**'
-      - 'zunify_native/**'
-      - '.github/workflows/build-v3-native.yml'
   workflow_dispatch:
 
 permissions:
