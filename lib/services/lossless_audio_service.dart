@@ -204,53 +204,74 @@ class LosslessAudioService {
     required int targetDurationSec,
   }) async {
     final query = '$cleanArtist $cleanTitle'.trim();
-    final hosts = _orderedHealthyHosts(_apiInstances, _preferredApiHost);
-    if (hosts.isEmpty) return null;
+    final allHosts =
+        _orderedHealthyHosts(_apiInstances, _preferredApiHost).take(9).toList();
+    if (allHosts.isEmpty) return null;
 
-    // Race top 3 healthy hosts in parallel so first responding server wins immediately
-    final batch = hosts.take(3).toList();
-    final completer = Completer<Map<String, dynamic>?>();
-    int remaining = batch.length;
+    // Race healthy mirrors in parallel batches of 3 so if top-3 hosts are ISP-blocked/down,
+    // we automatically roll over to hosts #4..#9 with strict JSON validation (rejecting ISP HTML pages).
+    Map<String, dynamic>? winner;
+    for (int start = 0; start < allHosts.length; start += 3) {
+      final end = (start + 3 < allHosts.length) ? start + 3 : allHosts.length;
+      final batch = allHosts.sublist(start, end);
+      final completer = Completer<Map<String, dynamic>?>();
+      int remaining = batch.length;
 
-    for (final host in batch) {
-      unawaited(() async {
-        try {
-          final uri = Uri.parse('$host/search/').replace(
-            queryParameters: {'s': query},
-          );
-          final res = await _http
-              .get(uri, headers: const {'User-Agent': _ua})
-              .timeout(const Duration(seconds: 3));
-          if (res.statusCode == 200) {
-            final decoded = jsonDecode(utf8.decode(res.bodyBytes));
-            if (decoded is Map<String, dynamic>) {
-              final items = _extractSearchItems(decoded);
-              if (items.isNotEmpty) {
-                _preferredApiHost = host;
-                if (!completer.isCompleted) {
-                  completer.complete({'items': items});
-                }
+      for (final host in batch) {
+        unawaited(() async {
+          try {
+            final uri = Uri.parse('$host/search/').replace(
+              queryParameters: {'s': query},
+            );
+            final res = await _http.get(
+              uri,
+              headers: const {
+                'User-Agent': _ua,
+                'Accept': 'application/json',
+              },
+            ).timeout(const Duration(milliseconds: 2600));
+            if (res.statusCode == 200) {
+              final rawBody = utf8.decode(res.bodyBytes, allowMalformed: true);
+              final trimmed = rawBody.trimLeft();
+              // Reject ISP block / captive-portal HTML pages disguised as HTTP 200
+              if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+                _markHostFailed(host);
                 return;
               }
+              final decoded = jsonDecode(trimmed);
+              if (decoded is Map<String, dynamic>) {
+                final items = _extractSearchItems(decoded);
+                if (items.isNotEmpty) {
+                  _preferredApiHost = host;
+                  if (!completer.isCompleted) {
+                    completer.complete({'items': items});
+                  }
+                  return;
+                }
+              }
+            } else if (res.statusCode >= 500 ||
+                res.statusCode == 403 ||
+                res.statusCode == 404 ||
+                res.statusCode == 429) {
+              _markHostFailed(host);
             }
-          } else if (res.statusCode >= 500 || res.statusCode == 404) {
+          } catch (_) {
             _markHostFailed(host);
+          } finally {
+            remaining--;
+            if (remaining <= 0 && !completer.isCompleted) {
+              completer.complete(null);
+            }
           }
-        } catch (_) {
-          _markHostFailed(host);
-        } finally {
-          remaining--;
-          if (remaining <= 0 && !completer.isCompleted) {
-            completer.complete(null);
-          }
-        }
-      }());
-    }
+        }());
+      }
 
-    final winner = await completer.future.timeout(
-      const Duration(milliseconds: 3400),
-      onTimeout: () => null,
-    );
+      winner = await completer.future.timeout(
+        const Duration(milliseconds: 2900),
+        onTimeout: () => null,
+      );
+      if (winner != null) break;
+    }
     if (winner == null) return null;
 
     final items = winner['items'] as List<dynamic>? ?? const [];
@@ -407,7 +428,8 @@ class LosslessAudioService {
         : const ['LOSSLESS'];
 
     for (final quality in tiers) {
-      for (final host in hosts.take(3)) {
+      for (final host in hosts.take(6)) {
+        if (_isHostCoolingDown(host)) continue;
         try {
           final uri = Uri.parse('$host/track/').replace(
             queryParameters: {
@@ -415,17 +437,30 @@ class LosslessAudioService {
               'quality': quality,
             },
           );
-          final res = await _http
-              .get(uri, headers: const {'User-Agent': _ua})
-              .timeout(const Duration(seconds: 3));
+          final res = await _http.get(
+            uri,
+            headers: const {
+              'User-Agent': _ua,
+              'Accept': 'application/json',
+            },
+          ).timeout(const Duration(milliseconds: 2800));
           if (res.statusCode != 200) {
-            if (res.statusCode >= 500 || res.statusCode == 404) {
+            // Note: Do NOT ban a mirror on HTTP 404 for HI_RES_LOSSLESS since many tracks are 16-bit CD FLAC only!
+            if (res.statusCode >= 500 ||
+                res.statusCode == 403 ||
+                res.statusCode == 429) {
               _markHostFailed(host);
             }
             continue;
           }
 
-          final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+          final rawBody = utf8.decode(res.bodyBytes, allowMalformed: true);
+          final trimmed = rawBody.trimLeft();
+          if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+            _markHostFailed(host);
+            continue;
+          }
+          final decoded = jsonDecode(trimmed);
           final parsed = await _parseTrackStreamResponse(
             decoded,
             trackId: trackId,

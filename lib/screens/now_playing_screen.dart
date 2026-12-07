@@ -16,6 +16,7 @@ import '../widgets/audio_output_sheet.dart';
 import '../widgets/equalizer_sheet.dart';
 import '../widgets/ipod_classic_player.dart';
 import '../widgets/liquid_background_widget.dart';
+import '../widgets/pet_widgets.dart';
 import '../widgets/share_card_modal.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/song_tile_widget.dart';
@@ -531,6 +532,8 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                   ],
                                 ),
                               ),
+                              if (!_showLyricsView)
+                                const NowPlayingMiniPetButton(),
                               IosSpringButton(
                                 borderRadius: 20,
                                 onTap: () => showSongActionSheet(

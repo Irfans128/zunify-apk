@@ -7,6 +7,7 @@ import '../models/lyric_model.dart';
 import '../models/song_model.dart';
 import '../providers/player_provider.dart';
 import '../providers/theme_provider.dart';
+import 'pet_widgets.dart';
 
 /// Refined Authentic iPod Classic 6th Gen Player UI:
 /// - Anodized Brushed Aluminum / Matte Graphite Chassis with subtle bevel highlights
@@ -300,6 +301,11 @@ class _IpodClassicPlayerState extends State<IpodClassicPlayer> {
                                         ),
                                       ),
                                     ),
+                                  ),
+                                if (!widget.showLyrics)
+                                  const Padding(
+                                    padding: EdgeInsets.only(right: 6),
+                                    child: NowPlayingMiniPetButton(size: 22),
                                   ),
                                 if (player.shuffleEnabled)
                                   const Padding(

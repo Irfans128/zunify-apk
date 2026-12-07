@@ -114,8 +114,47 @@ class AudioCacheService {
       }
       _cacheDir = dir;
       await _loadIndex();
+      await _cleanupOrphanTempFiles(dir);
       await _evictLruIfNeeded();
       _emitStats();
+    } catch (_) {}
+  }
+
+  /// Removes stale interrupted `.part`/`.tmp` cache files, unindexed ghost files,
+  /// and old Hi-Res DASH `.mpd` temp manifests so storage never bloats over years of use.
+  Future<void> _cleanupOrphanTempFiles(Directory cacheDir) async {
+    try {
+      final indexedNames = _entries.values.map((e) => e.fileName).toSet();
+      final cutoff = DateTime.now().subtract(const Duration(minutes: 30));
+      await for (final entity in cacheDir.list()) {
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.last;
+        if (name == 'index.json') continue;
+        if (name.endsWith('.part') || name.endsWith('.tmp')) {
+          final st = await entity.stat();
+          if (st.modified.isBefore(cutoff)) {
+            await entity.delete();
+          }
+        } else if (!indexedNames.contains(name)) {
+          final st = await entity.stat();
+          if (st.modified.isBefore(cutoff)) {
+            await entity.delete();
+          }
+        }
+      }
+      final tmpDir = await getTemporaryDirectory();
+      final mpdCutoff = DateTime.now().subtract(const Duration(hours: 2));
+      await for (final entity in tmpDir.list()) {
+        if (entity is File) {
+          final name = entity.uri.pathSegments.last;
+          if (name.startsWith('zunify_hires_') && name.endsWith('.mpd')) {
+            final st = await entity.stat();
+            if (st.modified.isBefore(mpdCutoff)) {
+              await entity.delete();
+            }
+          }
+        }
+      }
     } catch (_) {}
   }
 
@@ -245,7 +284,10 @@ class AudioCacheService {
       final ct = (resp.headers['content-type'] ?? '').toLowerCase();
       final isFlac = ct.contains('flac') ||
           formatBadge.toUpperCase().contains('FLAC');
-      final ext = isFlac ? 'flac' : 'm4a';
+      final isOpus = ct.contains('webm') ||
+          ct.contains('opus') ||
+          formatBadge.toUpperCase().contains('OPUS');
+      final ext = isFlac ? 'flac' : (isOpus ? 'webm' : 'm4a');
       final safeId = videoId.replaceAll(RegExp(r'[^a-zA-Z0-9_\-]'), '_');
       final fileName = '$safeId.$ext';
       partFile = File('${dir.path}/$fileName.part');
@@ -254,7 +296,8 @@ class AudioCacheService {
       final sink = partFile.openWrite();
       int written = 0;
       try {
-        await for (final chunk in resp.stream) {
+        await for (final chunk
+            in resp.stream.timeout(const Duration(seconds: 25))) {
           if (!_enabled) {
             await sink.close();
             return;
@@ -278,6 +321,14 @@ class AudioCacheService {
       if (written < 24 * 1024) return;
       if (contentLen > 0 && written < (contentLen * 0.96).round()) return;
 
+      // Clean up old lower-quality cached variant if extension changed (e.g. m4a -> webm/flac)
+      final prevEntry = _entries[videoId];
+      if (prevEntry != null && prevEntry.fileName != fileName) {
+        try {
+          final prevFile = File('${dir.path}/${prevEntry.fileName}');
+          if (await prevFile.exists()) await prevFile.delete();
+        } catch (_) {}
+      }
       if (await finalFile.exists()) {
         await finalFile.delete();
       }

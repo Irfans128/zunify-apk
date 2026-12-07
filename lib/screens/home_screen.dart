@@ -6,10 +6,12 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../models/song_model.dart';
 import '../providers/library_provider.dart';
+import '../providers/pet_provider.dart';
 import '../providers/player_provider.dart';
 import '../providers/theme_provider.dart';
 import '../services/ytmusic_service.dart';
 import '../widgets/liquid_background_widget.dart';
+import '../widgets/pet_widgets.dart';
 import '../widgets/song_tile_widget.dart';
 import '../widgets/weekly_rapot_modal.dart';
 import 'artist_profile_screen.dart';
@@ -477,7 +479,14 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ],
-                  const SizedBox(height: 26),
+                  const SizedBox(height: 18),
+                ],
+
+                // 3.2 Living Music Pet Companion Card (toggleable in Pet Studio / Settings)
+                if (isAllTab &&
+                    context.select<PetProvider, bool>((p) => p.showOnHome)) ...[
+                  const HomePetCard(),
+                  const SizedBox(height: 22),
                 ],
 
                 // 3.5 Personalized Favorite Artists Row (when user picked Taste Artists)

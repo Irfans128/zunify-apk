@@ -50,7 +50,8 @@ class _ArtistProfileScreenState extends State<ArtistProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = context.watch<ThemeProvider>();
-    final player = context.watch<PlayerProvider>();
+    // Only invoke playback commands here; SongTileWidget handles its own surgical selection
+    final player = context.read<PlayerProvider>();
     final accent = theme.accentColor;
     final isBrutal = theme.isNeoBrutalism;
     final profile = _profile;
@@ -591,7 +592,8 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = context.watch<ThemeProvider>();
-    final player = context.watch<PlayerProvider>();
+    // Only invoke playback commands here; SongTileWidget handles its own surgical selection
+    final player = context.read<PlayerProvider>();
     final accent = theme.accentColor;
     final isBrutal = theme.isNeoBrutalism;
     final tracks = _detail?.tracks ?? const [];

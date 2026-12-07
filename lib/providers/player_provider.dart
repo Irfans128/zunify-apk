@@ -64,6 +64,10 @@ class PlayerProvider extends ChangeNotifier {
   final LibraryProvider _libraryProvider;
   final ThemeProvider _themeProvider;
 
+  /// Optional live listening callback used by Zunify Music Pet to earn EXP & Music Notes (♪).
+  void Function(int seconds, String? songTitle)? onListenSecondsRecorded;
+  DateTime? _petLastTickAt;
+
   // ---------------------------------------------------------------------------
   // Spotify-style Queue State
   // Flat queue layout: [history..., current, user queue..., context..., autoplay...]
@@ -648,6 +652,9 @@ class PlayerProvider extends ChangeNotifier {
       _checkSleepTimerDeadline(fromStream: true);
       if (deck.playing) {
         unawaited(_persistResumeState());
+        _tickPetListenReward();
+      } else {
+        _flushPetListenReward();
       }
     });
 
@@ -3537,7 +3544,35 @@ class PlayerProvider extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // Weekly Rapot
   // ---------------------------------------------------------------------------
+  void _tickPetListenReward() {
+    final cb = onListenSecondsRecorded;
+    if (cb == null || _currentSong == null) return;
+    final now = DateTime.now();
+    final prev = _petLastTickAt;
+    if (prev == null) {
+      _petLastTickAt = now;
+      return;
+    }
+    final delta = now.difference(prev).inSeconds;
+    if (delta >= 30) {
+      _petLastTickAt = now;
+      // Guard against wall-clock jumps after sleep/Doze
+      cb(delta.clamp(1, 120), _currentSong?.title);
+    }
+  }
+
+  void _flushPetListenReward() {
+    final prev = _petLastTickAt;
+    _petLastTickAt = null;
+    if (prev == null || _currentSong == null) return;
+    final delta = DateTime.now().difference(prev).inSeconds;
+    if (delta >= 5) {
+      onListenSecondsRecorded?.call(delta.clamp(1, 120), _currentSong?.title);
+    }
+  }
+
   void _flushListenLog() {
+    _flushPetListenReward();
     if (_currentSong != null && _trackPlayStartedAt != null) {
       final elapsedSec =
           DateTime.now().difference(_trackPlayStartedAt!).inSeconds;

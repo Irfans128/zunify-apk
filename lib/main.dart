@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'providers/library_provider.dart';
+import 'providers/pet_provider.dart';
 import 'providers/player_provider.dart';
 import 'providers/theme_provider.dart';
 import 'screens/main_shell.dart';
@@ -53,6 +54,7 @@ Future<void> main() async {
 
   final themeProvider = ThemeProvider();
   final libraryProvider = LibraryProvider(downloadService, importerService);
+  final petProvider = PetProvider();
   final playerProvider = PlayerProvider(
     audioHandler: audioHandler,
     ytMusicService: ytMusicService,
@@ -62,12 +64,15 @@ Future<void> main() async {
     rapotService: rapotService,
     libraryProvider: libraryProvider,
     themeProvider: themeProvider,
-  );
+  )..onListenSecondsRecorded = (seconds, songTitle) {
+      petProvider.recordListenedSeconds(seconds, songTitle: songTitle);
+    };
 
   await Future.wait([
     themeProvider.loadPreferences(),
     libraryProvider.loadLibrary(),
     playerProvider.initPreferences(),
+    petProvider.load(),
   ]);
 
   runApp(
@@ -76,6 +81,7 @@ Future<void> main() async {
         ChangeNotifierProvider.value(value: themeProvider),
         ChangeNotifierProvider.value(value: libraryProvider),
         ChangeNotifierProvider.value(value: playerProvider),
+        ChangeNotifierProvider.value(value: petProvider),
       ],
       child: ZunifyApp(ytMusicService: ytMusicService),
     ),

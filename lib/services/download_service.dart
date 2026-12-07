@@ -50,35 +50,97 @@ class DownloadService {
         song: song,
         preferHiRes: false,
       );
-      if (resolvedStream == null) return null;
+      if (resolvedStream == null ||
+          resolvedStream.isDashManifest ||
+          resolvedStream.mimeType.toLowerCase().contains('mpegurl') ||
+          resolvedStream.url.toString().contains('.m3u8')) {
+        return null;
+      }
 
-      final ext = resolvedStream.fileExtension == 'flac' ? 'flac' : 'm4a';
+      final ext = switch (resolvedStream.fileExtension) {
+        'flac' => 'flac',
+        'webm' => 'webm',
+        'opus' => 'opus',
+        _ => 'm4a',
+      };
       final audioPath = p.join(vaultDir.path, 'track_${song.videoId}.$ext');
+      final tempPath =
+          p.join(vaultDir.path, 'track_${song.videoId}_${DateTime.now().microsecondsSinceEpoch}.part');
       final artPath = p.join(vaultDir.path, 'art_${song.videoId}.jpg');
       final lyricsPath = p.join(vaultDir.path, 'lyrics_${song.videoId}.json');
 
-      // 1. Stream and save audio file with matching client User-Agent header
-      final request = http.Request('GET', resolvedStream.url);
-      request.headers.addAll(resolvedStream.headers);
+      // Clean up any stale interrupted .part files older than 30 min
+      await _cleanupStalePartFiles(vaultDir);
 
-      final streamedResponse = await request.send();
-      if (streamedResponse.statusCode >= 400) return null;
+      // 1. Atomic stream download to .part file with timeout, leak-free sink cleanup & truncation guard
+      final client = http.Client();
+      final tempFile = File(tempPath);
+      IOSink? sink;
+      try {
+        final request = http.Request('GET', resolvedStream.url);
+        request.headers.addAll(resolvedStream.headers);
 
-      final totalBytes = streamedResponse.contentLength ?? 0;
-      int receivedBytes = 0;
-
-      final audioFile = File(audioPath);
-      final sink = audioFile.openWrite();
-
-      await for (final chunk in streamedResponse.stream) {
-        sink.add(chunk);
-        receivedBytes += chunk.length;
-        if (totalBytes > 0) {
-          onProgress?.call((receivedBytes / totalBytes).clamp(0.0, 0.95));
+        final streamedResponse =
+            await client.send(request).timeout(const Duration(seconds: 20));
+        if (streamedResponse.statusCode < 200 ||
+            streamedResponse.statusCode >= 300) {
+          return null;
         }
+
+        final totalBytes = streamedResponse.contentLength ?? 0;
+        const maxBytes = 150 * 1024 * 1024; // 150 MB safety cap
+        if (totalBytes > maxBytes) return null;
+
+        int receivedBytes = 0;
+        sink = tempFile.openWrite();
+
+        await for (final chunk
+            in streamedResponse.stream.timeout(const Duration(seconds: 25))) {
+          receivedBytes += chunk.length;
+          if (receivedBytes > maxBytes) {
+            await sink.close();
+            sink = null;
+            if (await tempFile.exists()) await tempFile.delete();
+            return null;
+          }
+          sink.add(chunk);
+          if (totalBytes > 0) {
+            onProgress?.call((receivedBytes / totalBytes).clamp(0.0, 0.95));
+          }
+        }
+        await sink.flush();
+        await sink.close();
+        sink = null;
+
+        // Reject empty or truncated partial downloads so corrupt tracks never enter offline vault
+        final minExpected =
+            totalBytes > 0 ? (totalBytes * 0.96).round() : 16 * 1024;
+        if (receivedBytes < 16 * 1024 || receivedBytes < minExpected) {
+          if (await tempFile.exists()) await tempFile.delete();
+          return null;
+        }
+
+        // Remove any previous variant with different extension (e.g. upgrading m4a -> flac/webm)
+        for (final oldExt in const ['m4a', 'flac', 'webm', 'opus']) {
+          if (oldExt != ext) {
+            final oldFile = File(p.join(vaultDir.path, 'track_${song.videoId}.$oldExt'));
+            if (await oldFile.exists()) await oldFile.delete();
+          }
+        }
+        final audioFile = File(audioPath);
+        if (await audioFile.exists()) await audioFile.delete();
+        await tempFile.rename(audioPath);
+      } catch (_) {
+        try {
+          await sink?.close();
+        } catch (_) {}
+        try {
+          if (await tempFile.exists()) await tempFile.delete();
+        } catch (_) {}
+        return null;
+      } finally {
+        client.close();
       }
-      await sink.flush();
-      await sink.close();
 
       // 2. Cache high-res album art locally
       String? savedArtPath;
@@ -125,12 +187,28 @@ class DownloadService {
     return null;
   }
 
+  Future<void> _cleanupStalePartFiles(Directory vaultDir) async {
+    try {
+      final cutoff = DateTime.now().subtract(const Duration(minutes: 30));
+      await for (final entity in vaultDir.list()) {
+        if (entity is File && entity.path.endsWith('.part')) {
+          final stat = await entity.stat();
+          if (stat.modified.isBefore(cutoff)) {
+            await entity.delete();
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
   Future<void> deleteDownloadedSong(String videoId) async {
     try {
       final vaultDir = await _getVaultDir();
       for (final name in [
         'track_$videoId.m4a',
         'track_$videoId.flac',
+        'track_$videoId.webm',
+        'track_$videoId.opus',
         'art_$videoId.jpg',
         'lyrics_$videoId.json',
       ]) {

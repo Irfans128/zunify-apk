@@ -4,12 +4,14 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/library_provider.dart';
+import '../providers/pet_provider.dart';
 import '../providers/player_provider.dart';
 import '../providers/theme_provider.dart';
 import '../services/update_service.dart';
 import '../services/ytmusic_service.dart';
 import '../widgets/liquid_background_widget.dart';
 import '../widgets/permissions_sheet.dart';
+import '../widgets/pet_widgets.dart';
 import '../widgets/update_sheet.dart';
 import '../widgets/vinyl_disc_widget.dart';
 import '../widgets/weekly_rapot_modal.dart';
@@ -70,6 +72,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       context.read<PlayerProvider>().setAppLifecycleForeground(isFg);
     } catch (_) {}
     if (isFg) {
+      try {
+        context.read<PetProvider>().onAppResumed();
+      } catch (_) {}
       _checkMissingPermissions();
     }
   }
@@ -177,23 +182,39 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                 },
                 child: IndexedStack(
                   index: _selectedIndex,
-                  children: _screens,
+                  children: List.generate(
+                    _screens.length,
+                    (i) => TickerMode(
+                      enabled: _selectedIndex == i,
+                      child: _screens[i],
+                    ),
+                  ),
                 ),
               ),
             ),
 
-            // Unified Dynamic Floating Dock (Mini-Player + Navigation in 1 Capsule)
+            // Unified Dynamic Floating Dock + Optional Mini Music Pet perched on right rim
             Positioned(
               left: 12,
               right: 12,
               bottom: MediaQuery.viewPaddingOf(context).bottom + 8,
-              child: RepaintBoundary(
-                child: _buildUnifiedDynamicDock(
-                  context: context,
-                  theme: theme,
-                  accent: accent,
-                  hasCurrentSong: hasCurrentSong,
-                ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Transform.translate(
+                    offset: const Offset(-10, 7),
+                    child: const DockMiniPetBadge(),
+                  ),
+                  RepaintBoundary(
+                    child: _buildUnifiedDynamicDock(
+                      context: context,
+                      theme: theme,
+                      accent: accent,
+                      hasCurrentSong: hasCurrentSong,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],

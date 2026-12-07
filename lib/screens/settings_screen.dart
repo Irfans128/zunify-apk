@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../app_version.dart';
 import '../providers/library_provider.dart';
+import '../providers/pet_provider.dart';
 import '../providers/player_provider.dart';
 import '../providers/theme_provider.dart';
 import '../services/audio_cache_service.dart';
@@ -11,6 +12,7 @@ import '../services/update_service.dart';
 import '../services/ytmusic_service.dart';
 import '../widgets/equalizer_sheet.dart';
 import '../widgets/liquid_background_widget.dart';
+import '../widgets/pet_widgets.dart';
 import '../widgets/qris_donation_sheet.dart';
 import '../widgets/update_sheet.dart';
 import '../widgets/whats_new_v3_sheet.dart';
@@ -538,6 +540,20 @@ class SettingsScreen extends StatelessWidget {
                         ),
                       );
                     },
+                  ),
+                  _menuDivider(theme),
+
+                  // Zunify Music Pet (always accessible even when Home/Dock badges are hidden!)
+                  _menuTile(
+                    icon: Icons.pets_rounded,
+                    iconBg: const Color(0xFFF59E0B),
+                    title: 'Zunify Music Pet',
+                    valueText: context.select<PetProvider, String>(
+                      (p) =>
+                          '${p.state.name} • Lv.${p.state.level} • ♪ ${p.state.notes}',
+                    ),
+                    theme: theme,
+                    onTap: () => showPetStudioSheet(context),
                   ),
                 ],
               ),

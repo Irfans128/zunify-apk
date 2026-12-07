@@ -283,11 +283,22 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
                   padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
                   decoration: BoxDecoration(
                     color: consoleBg,
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: BorderRadius.circular(
+                      theme.isNeoBrutalism ? 14 : 18,
+                    ),
                     border: Border.all(
                       color: consoleBorder,
                       width: theme.isNeoBrutalism ? 2.0 : 1.0,
                     ),
+                    boxShadow: theme.isNeoBrutalism
+                        ? [
+                            BoxShadow(
+                              color: theme.brutalShadowColor,
+                              offset: const Offset(3, 3),
+                              blurRadius: 0,
+                            ),
+                          ]
+                        : null,
                   ),
                   child: Column(
                     children: [
@@ -488,11 +499,22 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
                   padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
                   decoration: BoxDecoration(
                     color: cardBg,
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(
+                      theme.isNeoBrutalism ? 14 : 16,
+                    ),
                     border: Border.all(
                       color: cardBorder,
                       width: theme.isNeoBrutalism ? 1.8 : 0.9,
                     ),
+                    boxShadow: theme.isNeoBrutalism
+                        ? [
+                            BoxShadow(
+                              color: theme.brutalShadowColor,
+                              offset: const Offset(3, 3),
+                              blurRadius: 0,
+                            ),
+                          ]
+                        : null,
                   ),
                   child: Column(
                     children: [
@@ -529,11 +551,22 @@ class _EqualizerSheetState extends State<EqualizerSheet> {
                   padding: const EdgeInsets.fromLTRB(14, 13, 14, 8),
                   decoration: BoxDecoration(
                     color: cardBg,
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(
+                      theme.isNeoBrutalism ? 14 : 16,
+                    ),
                     border: Border.all(
                       color: cardBorder,
                       width: theme.isNeoBrutalism ? 1.8 : 0.9,
                     ),
+                    boxShadow: theme.isNeoBrutalism
+                        ? [
+                            BoxShadow(
+                              color: theme.brutalShadowColor,
+                              offset: const Offset(3, 3),
+                              blurRadius: 0,
+                            ),
+                          ]
+                        : null,
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,

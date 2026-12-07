@@ -452,7 +452,8 @@ class _LibraryScreenState extends State<LibraryScreen>
   Widget build(BuildContext context) {
     final theme = context.watch<ThemeProvider>();
     final library = context.watch<LibraryProvider>();
-    final player = context.watch<PlayerProvider>();
+    // Only invoke playback commands here; SongTileWidget handles its own surgical selection
+    final player = context.read<PlayerProvider>();
     final accent = theme.accentColor;
 
     return Scaffold(
@@ -1255,7 +1256,8 @@ class _PlaylistDetailSheetState extends State<PlaylistDetailSheet> {
   Widget build(BuildContext context) {
     final theme = context.watch<ThemeProvider>();
     final library = context.watch<LibraryProvider>();
-    final player = context.watch<PlayerProvider>();
+    // Only invoke playback commands here; SongTileWidget handles its own surgical selection
+    final player = context.read<PlayerProvider>();
     final accent = theme.accentColor;
     final isBrutal = theme.isNeoBrutalism;
 

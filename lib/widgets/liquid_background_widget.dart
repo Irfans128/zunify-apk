@@ -1137,7 +1137,7 @@ class LiquidBackgroundWidget extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               ColoredBox(color: baseColor),
-              if (imageUrl != null && imageUrl!.isNotEmpty)
+              if (!isOled && imageUrl != null && imageUrl!.isNotEmpty)
                 Opacity(
                   opacity: artBackdropOpacity,
                   child: ImageFiltered(

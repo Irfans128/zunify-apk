@@ -34,6 +34,13 @@ class _WhatsNewV3Sheet extends StatelessWidget {
 
   static const _features = [
     (
+      icon: Icons.pets_rounded,
+      color: Color(0xFFF59E0B),
+      title: 'Zunify Music Pet (4 Karakter Adaptif Tema)',
+      subtitle:
+          'Pelihara Mochi, Boba, Yuki, atau Pipo yang ikut joget saat musik diputar! Dapatkan EXP & Nada (♪) dari menit dengerin lagu — 100% anti-mati.',
+    ),
+    (
       icon: Icons.palette_rounded,
       color: Color(0xFF38BDF8),
       title: 'Studio Tema, Mode Gelap OLED & UI Lebih Halus',

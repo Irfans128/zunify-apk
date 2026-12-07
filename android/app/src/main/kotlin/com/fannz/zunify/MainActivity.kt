@@ -197,6 +197,7 @@ class MainActivity : AudioServiceFragmentActivity() {
                     loudnessGainMb = gainMb
                     ensureEffectsBound(sid)
                     applyLoudnessSettings()
+                    syncDynamicsProcessingMasterEnabled()
                     result.success(true)
                 }
                 "setStereoBalance" -> {
@@ -1470,7 +1471,10 @@ class MainActivity : AudioServiceFragmentActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
         val dp = dynamicsProcessing ?: return
         try {
-            val needDp = (useDynamicsForEq && eqEnabledState) ||
+            // Keep transparent -0.5 dB soft Limiter enabled whenever EQ/BassBoost or Loudness is active
+            // (preEq stays disabled when hardware Equalizer works, so EQ is never doubled while clipping is prevented!)
+            val needDp = eqEnabledState ||
+                loudnessEnabled ||
                 kotlin.math.abs(stereoBalance) >= 0.015f
             dp.enabled = needDp
         } catch (_: Exception) {}

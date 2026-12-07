@@ -72,6 +72,76 @@ class YTMusicService {
 
   final Map<String, _CachedStreamEntry> _streamCache = {};
   final Map<String, List<ZunifySong>> _searchCache = {};
+  static const int _maxStreamCacheEntries = 48;
+  static const int _maxSearchCacheEntries = 36;
+
+  void _putStreamCache(String key, _CachedStreamEntry entry) {
+    _streamCache.remove(key);
+    _streamCache[key] = entry;
+    while (_streamCache.length > _maxStreamCacheEntries) {
+      _streamCache.remove(_streamCache.keys.first);
+    }
+  }
+
+  void _trimSearchCacheIfNeeded() {
+    while (_searchCache.length > _maxSearchCacheEntries) {
+      _searchCache.remove(_searchCache.keys.first);
+    }
+  }
+
+  bool _isOpusFormat(Map<String, dynamic> f) {
+    final itag = (f['itag'] as num?)?.toInt() ?? 0;
+    if (itag == 249 || itag == 250 || itag == 251 || itag == 774) return true;
+    final mime = (f['mimeType']?.toString() ?? '').toLowerCase();
+    return mime.contains('opus') || mime.contains('webm');
+  }
+
+  Map<String, dynamic> _pickOptimalAudioFormat(
+    List<Map<String, dynamic>> sorted,
+    String effectiveTier,
+  ) {
+    if (effectiveTier == 'low') {
+      // Opus itag 249 (~57kbps) is perceptually much crisper than HE-AAC 139 (~50kbps)
+      for (final f in sorted) {
+        if (((f['itag'] as num?)?.toInt() ?? 0) == 249) return f;
+      }
+      for (final f in sorted) {
+        if (_isOpusFormat(f) && ((f['bitrate'] as num?)?.toInt() ?? 0) <= 85000) {
+          return f;
+        }
+      }
+      return sorted.first;
+    }
+    if (effectiveTier == 'standard') {
+      // Sweet spot: Opus 250 (~75-90k) / 251 (~140k) or AAC 140 (~130k)
+      for (final f in sorted) {
+        final br = ((f['bitrate'] as num?)?.toInt() ?? 0) ~/ 1000;
+        if (_isOpusFormat(f) && br >= 70 && br <= 145) return f;
+      }
+      return sorted.firstWhere(
+        (f) {
+          final br = ((f['bitrate'] as num?)?.toInt() ?? 0) ~/ 1000;
+          return br >= 68 && br <= 145;
+        },
+        orElse: () => sorted[sorted.length ~/ 2],
+      );
+    }
+    // HIGH: Prefer 256kbps studio (itag 774 Opus / 141 AAC), else Opus 251 (~142-165k) over AAC 140
+    final top = sorted.last;
+    final topKbps = ((top['bitrate'] as num?)?.toInt() ?? 0) ~/ 1000;
+    for (final f in sorted) {
+      if (((f['itag'] as num?)?.toInt() ?? 0) == 774) return f;
+    }
+    for (final f in sorted) {
+      if (((f['itag'] as num?)?.toInt() ?? 0) == 141) return f;
+    }
+    for (int i = sorted.length - 1; i >= 0; i--) {
+      final f = sorted[i];
+      final br = ((f['bitrate'] as num?)?.toInt() ?? 0) ~/ 1000;
+      if (_isOpusFormat(f) && br >= topKbps - 25) return f;
+    }
+    return top;
+  }
 
   YTMusicService() {
     // Pre-warm InnerTube visitorData asynchronously so first stream starts faster
@@ -95,8 +165,9 @@ class YTMusicService {
   }
 
   /// Fetches fresh `visitorData` token from YouTube `sw.js_data` or cached responseContext
-  Future<String?> _getVisitorData() async {
-    if (_cachedVisitorData != null &&
+  Future<String?> _getVisitorData({bool forceRefresh = false}) async {
+    if (!forceRefresh &&
+        _cachedVisitorData != null &&
         _visitorDataFetchedAt != null &&
         DateTime.now().difference(_visitorDataFetchedAt!).inMinutes < 45) {
       return _cachedVisitorData;
@@ -1066,62 +1137,98 @@ class YTMusicService {
         preferHiRes: preferHiRes,
       );
       if (flacStream != null) {
-        _streamCache[cacheKey] = _CachedStreamEntry(
-          flacStream,
-          DateTime.now().add(const Duration(minutes: 45)),
+        _putStreamCache(
+          cacheKey,
+          _CachedStreamEntry(
+            flacStream,
+            DateTime.now().add(const Duration(minutes: 45)),
+          ),
         );
         return flacStream;
       }
     }
 
-    final visitorData = await _getVisitorData();
+    _trimSearchCacheIfNeeded();
+    String? visitorData = await _getVisitorData();
 
-    // AusDMusic's verified VISIONOS + IOS fallback clients
-    final visionOsClients = [
+    // Multi-tier InnerTube fallback chain for multi-year longevity:
+    // VISIONOS 1.04 -> IOS 20.10.4 -> IOS_MUSIC 8.12 -> VISIONOS 1.02 -> TVHTML5_SIMPLY_EMBEDDED_PLAYER
+    final playerClients = <Map<String, dynamic>>[
       {
         'clientName': 'VISIONOS',
         'clientVersion': '1.04',
+        'deviceMake': 'Apple',
         'deviceModel': 'RealityDevice17,1',
         'osName': 'visionOS',
         'osVersion': '26.6.0.23O770',
+        'platform': 'MOBILE',
         'userAgent':
             'com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; US)',
       },
       {
         'clientName': 'IOS',
         'clientVersion': '20.10.4',
+        'deviceMake': 'Apple',
         'deviceModel': 'iPhone16,2',
         'osName': 'iOS',
         'osVersion': '18.3.2.22D82',
+        'platform': 'MOBILE',
         'userAgent':
             'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
       },
       {
+        'clientName': 'IOS_MUSIC',
+        'clientVersion': '8.12',
+        'deviceMake': 'Apple',
+        'deviceModel': 'iPhone16,2',
+        'osName': 'iOS',
+        'osVersion': '18.3.2.22D82',
+        'platform': 'MOBILE',
+        'userAgent':
+            'com.google.ios.youtubemusic/8.12 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+      },
+      {
         'clientName': 'VISIONOS',
         'clientVersion': '1.02',
+        'deviceMake': 'Apple',
         'deviceModel': 'RealityDevice14,1',
         'osName': 'visionOS',
         'osVersion': '25.6.0.23O471',
+        'platform': 'MOBILE',
         'userAgent':
             'com.google.visionos.youtube/1.02(RealityDevice14,1; U; CPU visionOS 25_6_0 like Mac OS X; US)',
       },
+      {
+        'clientName': 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+        'clientVersion': '2.0',
+        'platform': 'TV',
+        'isEmbed': true,
+        'userAgent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36',
+      },
     ];
 
-    for (final client in visionOsClients) {
+    for (int ci = 0; ci < playerClients.length; ci++) {
+      final client = playerClients[ci];
       try {
-        final ua = client['userAgent']!;
+        // Refresh visitorData once mid-chain if primary clients were rejected
+        if (ci == 2) {
+          visitorData = await _getVisitorData(forceRefresh: true);
+        }
+        final ua = client['userAgent'] as String;
         final tParam = _generateRandomToken(12);
         final cpn = _generateRandomToken(16);
+        final isEmbed = client['isEmbed'] == true;
 
         final clientContext = <String, dynamic>{
           'clientName': client['clientName'],
           'clientVersion': client['clientVersion'],
-          'clientScreen': 'WATCH',
-          'platform': 'MOBILE',
-          'deviceMake': 'Apple',
-          'deviceModel': client['deviceModel'],
-          'osName': client['osName'],
-          'osVersion': client['osVersion'],
+          'clientScreen': isEmbed ? 'EMBED' : 'WATCH',
+          'platform': client['platform'],
+          if (client['deviceMake'] != null) 'deviceMake': client['deviceMake'],
+          if (client['deviceModel'] != null) 'deviceModel': client['deviceModel'],
+          if (client['osName'] != null) 'osName': client['osName'],
+          if (client['osVersion'] != null) 'osVersion': client['osVersion'],
           'hl': 'en-GB',
           'gl': 'US',
           'utcOffsetMinutes': 0,
@@ -1130,8 +1237,13 @@ class YTMusicService {
           clientContext['visitorData'] = visitorData;
         }
 
+        final contextMap = <String, dynamic>{'client': clientContext};
+        if (isEmbed) {
+          contextMap['thirdParty'] = {'embedUrl': 'https://www.youtube.com/'};
+        }
+
         final payload = {
-          'context': {'client': clientContext},
+          'context': contextMap,
           'videoId': videoId,
           'cpn': cpn,
           'contentCheckOk': true,
@@ -1157,13 +1269,22 @@ class YTMusicService {
               headers: headers,
               body: jsonEncode(payload),
             )
-            .timeout(const Duration(seconds: 10));
+            .timeout(const Duration(seconds: 9));
 
         if (res.statusCode != 200) continue;
 
-        final data =
-            jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+        final decodedRaw = jsonDecode(utf8.decode(res.bodyBytes));
+        if (decodedRaw is! Map<String, dynamic>) continue;
+        final data = decodedRaw;
         _captureVisitorDataFromResponse(data);
+
+        final playStatus =
+            (data['playabilityStatus'] as Map<String, dynamic>?)?['status']
+                ?.toString() ??
+            'OK';
+        if (playStatus != 'OK' && playStatus != 'CONTENT_CHECK_REQUIRED') {
+          continue;
+        }
 
         final streamingData =
             data['streamingData'] as Map<String, dynamic>? ?? {};
@@ -1175,11 +1296,11 @@ class YTMusicService {
         final allAudioFormats = <Map<String, dynamic>>[];
 
         for (final f in [...adaptive, ...formats]) {
-          final map = f as Map<String, dynamic>;
-          final mime = map['mimeType']?.toString() ?? '';
-          final url = map['url']?.toString();
+          if (f is! Map<String, dynamic>) continue;
+          final mime = f['mimeType']?.toString() ?? '';
+          final url = f['url']?.toString();
           if (mime.startsWith('audio/') && url != null && url.isNotEmpty) {
-            allAudioFormats.add(map);
+            allAudioFormats.add(f);
           }
         }
 
@@ -1198,23 +1319,8 @@ class YTMusicService {
             return aBr.compareTo(bBr);
           });
 
-          Map<String, dynamic> chosen;
-          if (effectiveTier == 'low') {
-            // Rendah (~48-64 kbps): lowest bitrate stream
-            chosen = allAudioFormats.first;
-          } else if (effectiveTier == 'standard') {
-            // Standar (~96-128 kbps): medium stream closest to 112 kbps
-            chosen = allAudioFormats.firstWhere(
-              (f) {
-                final br = ((f['bitrate'] as num?)?.toInt() ?? 0) ~/ 1000;
-                return br >= 68 && br <= 138;
-              },
-              orElse: () => allAudioFormats[allAudioFormats.length ~/ 2],
-            );
-          } else {
-            // Tinggi (~160-256 kbps): highest bitrate stream
-            chosen = allAudioFormats.last;
-          }
+          final chosen = _pickOptimalAudioFormat(allAudioFormats, effectiveTier);
+          final isOpus = _isOpusFormat(chosen);
 
           String streamUrl = chosen['url'].toString();
           final contentLen =
@@ -1227,22 +1333,31 @@ class YTMusicService {
             streamUrl = '$streamUrl&range=0-$contentLen';
           }
 
+          final kbps = (((chosen['bitrate'] as num?)?.toInt() ?? 128000) / 1000)
+              .round()
+              .clamp(32, 512);
+          final rawMime = chosen['mimeType']?.toString() ??
+              (isOpus ? 'audio/webm' : 'audio/mp4');
+
           final resolved = ResolvedAudioStream(
             url: Uri.parse(streamUrl),
             hlsUrl: hlsManifestUrl != null && hlsManifestUrl.isNotEmpty
                 ? Uri.parse(hlsManifestUrl)
                 : null,
             headers: {'User-Agent': ua},
-            bitrateKbps:
-                (((chosen['bitrate'] as num?)?.toInt() ?? 128000) / 1000)
-                    .round(),
-            mimeType: chosen['mimeType']?.toString() ?? 'audio/mp4',
+            bitrateKbps: kbps,
+            mimeType: rawMime,
             contentLength: contentLen,
+            formatLabel: isOpus ? 'OPUS • ${kbps}k' : 'AAC • ${kbps}k',
+            fileExtension: isOpus ? 'webm' : 'm4a',
           );
 
-          _streamCache[cacheKey] = _CachedStreamEntry(
-            resolved,
-            DateTime.now().add(const Duration(hours: 2)),
+          _putStreamCache(
+            cacheKey,
+            _CachedStreamEntry(
+              resolved,
+              DateTime.now().add(const Duration(hours: 2)),
+            ),
           );
           return resolved;
         } else if (hlsManifestUrl != null && hlsManifestUrl.isNotEmpty) {
@@ -1253,10 +1368,14 @@ class YTMusicService {
             headers: {'User-Agent': ua},
             bitrateKbps: 128,
             mimeType: 'application/x-mpegURL',
+            formatLabel: 'HLS AAC',
           );
-          _streamCache[cacheKey] = _CachedStreamEntry(
-            resolved,
-            DateTime.now().add(const Duration(hours: 1)),
+          _putStreamCache(
+            cacheKey,
+            _CachedStreamEntry(
+              resolved,
+              DateTime.now().add(const Duration(hours: 1)),
+            ),
           );
           return resolved;
         }
