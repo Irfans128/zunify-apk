@@ -1067,8 +1067,8 @@ class _VectorFoodPainter extends CustomPainter {
     final p = Path()
       ..moveTo(cx, cy - s * 0.21)
       ..cubicTo(cx - s * 0.34, cy - s * 0.36, cx - s * 0.44, cy + s * 0.08, cx - s * 0.20, cy + s * 0.33)
-      ..quadraticTo(cx - s * 0.06, cy + s * 0.39, cx, cy + s * 0.31)
-      ..quadraticTo(cx + s * 0.06, cy + s * 0.39, cx + s * 0.20, cy + s * 0.33)
+      ..quadraticBezierTo(cx - s * 0.06, cy + s * 0.39, cx, cy + s * 0.31)
+      ..quadraticBezierTo(cx + s * 0.06, cy + s * 0.39, cx + s * 0.20, cy + s * 0.33)
       ..cubicTo(cx + s * 0.44, cy + s * 0.08, cx + s * 0.34, cy - s * 0.36, cx, cy - s * 0.21)
       ..close();
     canvas.drawPath(
@@ -1101,8 +1101,8 @@ class _VectorFoodPainter extends CustomPainter {
     // Green leaf
     final leaf = Path()
       ..moveTo(cx + s * 0.02, cy - s * 0.28)
-      ..quadraticTo(cx + s * 0.24, cy - s * 0.42, cx + s * 0.28, cy - s * 0.24)
-      ..quadraticTo(cx + s * 0.16, cy - s * 0.18, cx + s * 0.02, cy - s * 0.28)
+      ..quadraticBezierTo(cx + s * 0.24, cy - s * 0.42, cx + s * 0.28, cy - s * 0.24)
+      ..quadraticBezierTo(cx + s * 0.16, cy - s * 0.18, cx + s * 0.02, cy - s * 0.28)
       ..close();
     canvas.drawPath(leaf, Paint()..color = const Color(0xFF22C55E));
     canvas.drawPath(leaf, _stroke(sw * 0.75));
@@ -1261,7 +1261,7 @@ class _VectorFoodPainter extends CustomPainter {
     final cup = Path()
       ..moveTo(cx - s * 0.24, cy - s * 0.12)
       ..lineTo(cx - s * 0.17, cy + s * 0.35)
-      ..quadraticTo(cx, cy + s * 0.39, cx + s * 0.17, cy + s * 0.35)
+      ..quadraticBezierTo(cx, cy + s * 0.39, cx + s * 0.17, cy + s * 0.35)
       ..lineTo(cx + s * 0.24, cy - s * 0.12)
       ..close();
     canvas.drawPath(
@@ -1300,7 +1300,7 @@ class _VectorFoodPainter extends CustomPainter {
   void _drawPizza(Canvas canvas, double cx, double cy, double s, double sw) {
     final slice = Path()
       ..moveTo(cx - s * 0.34, cy - s * 0.16)
-      ..quadraticTo(cx, cy - s * 0.36, cx + s * 0.34, cy - s * 0.16)
+      ..quadraticBezierTo(cx, cy - s * 0.36, cx + s * 0.34, cy - s * 0.16)
       ..lineTo(cx, cy + s * 0.38)
       ..close();
     canvas.drawPath(
@@ -1315,9 +1315,9 @@ class _VectorFoodPainter extends CustomPainter {
     // Crust arc
     final crust = Path()
       ..moveTo(cx - s * 0.35, cy - s * 0.15)
-      ..quadraticTo(cx, cy - s * 0.39, cx + s * 0.35, cy - s * 0.15)
+      ..quadraticBezierTo(cx, cy - s * 0.39, cx + s * 0.35, cy - s * 0.15)
       ..lineTo(cx + s * 0.29, cy - s * 0.06)
-      ..quadraticTo(cx, cy - s * 0.25, cx - s * 0.29, cy - s * 0.06)
+      ..quadraticBezierTo(cx, cy - s * 0.25, cx - s * 0.29, cy - s * 0.06)
       ..close();
     canvas.drawPath(crust, Paint()..color = const Color(0xFFD97706));
     canvas.drawPath(slice, _stroke(sw));
@@ -1415,7 +1415,7 @@ class _VectorFoodPainter extends CustomPainter {
     // Red box carton
     final box = Path()
       ..moveTo(cx - s * 0.28, cy - s * 0.06)
-      ..quadraticTo(cx, cy + s * 0.06, cx + s * 0.28, cy - s * 0.06)
+      ..quadraticBezierTo(cx, cy + s * 0.06, cx + s * 0.28, cy - s * 0.06)
       ..lineTo(cx + s * 0.21, cy + s * 0.36)
       ..lineTo(cx - s * 0.21, cy + s * 0.36)
       ..close();
@@ -1445,7 +1445,7 @@ class _VectorFoodPainter extends CustomPainter {
     final sal = Path()
       ..moveTo(cx - s * 0.38, cy + s * 0.04)
       ..cubicTo(cx - s * 0.32, cy - s * 0.28, cx + s * 0.32, cy - s * 0.28, cx + s * 0.38, cy + s * 0.04)
-      ..quadraticTo(cx, cy + s * 0.12, cx - s * 0.38, cy + s * 0.04)
+      ..quadraticBezierTo(cx, cy + s * 0.12, cx - s * 0.38, cy + s * 0.04)
       ..close();
     canvas.drawPath(
       sal,
@@ -1543,9 +1543,9 @@ class _VectorFoodPainter extends CustomPainter {
     final honey = Path()
       ..moveTo(cx - s * 0.22, cy - s * 0.12)
       ..lineTo(cx + s * 0.22, cy - s * 0.12)
-      ..quadraticTo(cx + s * 0.18, cy + s * 0.12, cx + s * 0.10, cy + s * 0.02)
-      ..quadraticTo(cx, cy + s * 0.18, cx - s * 0.08, cy + s * 0.03)
-      ..quadraticTo(cx - s * 0.18, cy + s * 0.10, cx - s * 0.22, cy - s * 0.12)
+      ..quadraticBezierTo(cx + s * 0.18, cy + s * 0.12, cx + s * 0.10, cy + s * 0.02)
+      ..quadraticBezierTo(cx, cy + s * 0.18, cx - s * 0.08, cy + s * 0.03)
+      ..quadraticBezierTo(cx - s * 0.18, cy + s * 0.10, cx - s * 0.22, cy - s * 0.12)
       ..close();
     canvas.drawPath(honey, Paint()..color = const Color(0xFF92400E).withOpacity(0.85));
     // Butter pat
@@ -1596,7 +1596,7 @@ class _VectorFoodPainter extends CustomPainter {
     );
     final fuse = Path()
       ..moveTo(cx + s * 0.08, cy - s * 0.26)
-      ..quadraticTo(cx + s * 0.22, cy - s * 0.40, cx + s * 0.30, cy - s * 0.30);
+      ..quadraticBezierTo(cx + s * 0.22, cy - s * 0.40, cx + s * 0.30, cy - s * 0.30);
     canvas.drawPath(
       fuse,
       Paint()
@@ -1634,7 +1634,7 @@ class _VectorFoodPainter extends CustomPainter {
       ..moveTo(cx - s * 0.24, cy - s * 0.28)
       ..lineTo(cx + s * 0.04, cy - s * 0.28)
       ..lineTo(cx + s * 0.04, cy + s * 0.06)
-      ..quadraticTo(cx + s * 0.34, cy + s * 0.06, cx + s * 0.34, cy + s * 0.28)
+      ..quadraticBezierTo(cx + s * 0.34, cy + s * 0.06, cx + s * 0.34, cy + s * 0.28)
       ..lineTo(cx - s * 0.24, cy + s * 0.28)
       ..close();
     canvas.drawPath(p, Paint()..color = const Color(0xFF78716C));
@@ -1981,9 +1981,9 @@ class _ShowerHeadPainter extends CustomPainter {
     // Curved handle extending top-right
     final handle = Path()
       ..moveTo(s * 0.52, s * 0.36)
-      ..quadraticTo(s * 0.78, s * 0.12, s * 0.90, s * 0.18)
+      ..quadraticBezierTo(s * 0.78, s * 0.12, s * 0.90, s * 0.18)
       ..lineTo(s * 0.92, s * 0.30)
-      ..quadraticTo(s * 0.78, s * 0.26, s * 0.62, s * 0.46)
+      ..quadraticBezierTo(s * 0.78, s * 0.26, s * 0.62, s * 0.46)
       ..close();
     canvas.drawPath(handle, Paint()..color = const Color(0xFF38BDF8));
     canvas.drawPath(handle, stroke);
@@ -2135,7 +2135,7 @@ class _CutePoopPainter extends CustomPainter {
       final wave = math.sin(phase * math.pi * 2 + i) * 3.0;
       final p = Path()
         ..moveTo(sx, s * 0.28)
-        ..quadraticTo(sx + wave, s * 0.16, sx - wave * 0.7, s * 0.06);
+        ..quadraticBezierTo(sx + wave, s * 0.16, sx - wave * 0.7, s * 0.06);
       canvas.drawPath(p, stink);
     }
 
@@ -2163,8 +2163,8 @@ class _CutePoopPainter extends CustomPainter {
     }
     final tip = Path()
       ..moveTo(cx - s * 0.18, s * 0.48)
-      ..quadraticTo(cx - s * 0.02, s * 0.22, cx + s * 0.06, s * 0.25)
-      ..quadraticTo(cx + s * 0.04, s * 0.36, cx + s * 0.18, s * 0.48)
+      ..quadraticBezierTo(cx - s * 0.02, s * 0.22, cx + s * 0.06, s * 0.25)
+      ..quadraticBezierTo(cx + s * 0.04, s * 0.36, cx + s * 0.18, s * 0.48)
       ..close();
     canvas.drawPath(tip, fill);
     canvas.drawPath(tip, stroke);
@@ -2310,7 +2310,7 @@ class _OutfitMiniPainter extends CustomPainter {
         ..moveTo(cx - s * 0.22, cy - s * 0.28)
         ..lineTo(cx + s * 0.22, cy - s * 0.28)
         ..lineTo(cx + s * 0.40, cy + s * 0.34)
-        ..quadraticTo(cx, cy + s * 0.24, cx - s * 0.40, cy + s * 0.34)
+        ..quadraticBezierTo(cx, cy + s * 0.24, cx - s * 0.40, cy + s * 0.34)
         ..close();
       canvas.drawPath(cape, Paint()..color = outfit.primaryColor);
       canvas.drawPath(cape, stroke);
@@ -2336,7 +2336,7 @@ class _OutfitMiniPainter extends CustomPainter {
       ..lineTo(cx + s * 0.30, cy + s * 0.06)
       ..lineTo(cx + s * 0.42, cy - s * 0.10)
       ..lineTo(cx + s * 0.18, cy - s * 0.30)
-      ..quadraticTo(cx, cy - s * 0.16, cx - s * 0.18, cy - s * 0.30)
+      ..quadraticBezierTo(cx, cy - s * 0.16, cx - s * 0.18, cy - s * 0.30)
       ..close();
     canvas.drawPath(shirt, Paint()..color = outfit.primaryColor);
     if (outfit == PetOutfit.stripes) {

@@ -1298,7 +1298,7 @@ class _MeadowBackdropPainter extends CustomPainter {
     // Lush foreground meadow curve
     final ground = Path()
       ..moveTo(0, gTop + 8)
-      ..quadraticTo(w * 0.5, gTop - 16, w, gTop + 8)
+      ..quadraticBezierTo(w * 0.5, gTop - 16, w, gTop + 8)
       ..lineTo(w, h)
       ..lineTo(0, h)
       ..close();

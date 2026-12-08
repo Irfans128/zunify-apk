@@ -364,13 +364,13 @@ class PetRoomBackdropPainter extends CustomPainter {
     final lCurt = Path()
       ..moveTo(winRect.left, winRect.top)
       ..lineTo(winRect.left + winW * 0.30, winRect.top)
-      ..quadraticTo(winRect.left + winW * 0.24, winRect.center.dy, winRect.left + winW * 0.08, winRect.bottom)
+      ..quadraticBezierTo(winRect.left + winW * 0.24, winRect.center.dy, winRect.left + winW * 0.08, winRect.bottom)
       ..lineTo(winRect.left, winRect.bottom)
       ..close();
     final rCurt = Path()
       ..moveTo(winRect.right, winRect.top)
       ..lineTo(winRect.right - winW * 0.30, winRect.top)
-      ..quadraticTo(winRect.right - winW * 0.24, winRect.center.dy, winRect.right - winW * 0.08, winRect.bottom)
+      ..quadraticBezierTo(winRect.right - winW * 0.24, winRect.center.dy, winRect.right - winW * 0.08, winRect.bottom)
       ..lineTo(winRect.right, winRect.bottom)
       ..close();
     canvas.drawPath(lCurt, Paint()..color = curtainCol.withOpacity(0.90));
@@ -714,7 +714,7 @@ class PetRoomBackdropPainter extends CustomPainter {
     final faucet = Path()
       ..moveTo(fx, tubTop)
       ..lineTo(fx, tubTop - 22)
-      ..quadraticTo(fx + 8, tubTop - 32, fx + 18, tubTop - 22);
+      ..quadraticBezierTo(fx + 8, tubTop - 32, fx + 18, tubTop - 22);
     canvas.drawPath(
       faucet,
       Paint()
@@ -861,8 +861,8 @@ class PetRoomBackdropPainter extends CustomPainter {
     // Catenary string of glowing warm fairy lights across upper wall!
     final wire = Path()
       ..moveTo(0, floorY * 0.20)
-      ..quadraticTo(w * 0.25, floorY * 0.30, w * 0.5, floorY * 0.22)
-      ..quadraticTo(w * 0.75, floorY * 0.30, w, floorY * 0.20);
+      ..quadraticBezierTo(w * 0.25, floorY * 0.30, w * 0.5, floorY * 0.22)
+      ..quadraticBezierTo(w * 0.75, floorY * 0.30, w, floorY * 0.20);
     canvas.drawPath(wire, Paint()..style = PaintingStyle.stroke..strokeWidth = 1.6..color = const Color(0xFF334155).withOpacity(0.55));
     for (int i = 1; i <= 11; i++) {
       final t = i / 12.0;
