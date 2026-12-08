@@ -20,14 +20,30 @@ Color _petAccentForTheme(ThemeProvider theme) =>
     theme.isClassicIpod ? theme.ipodAccent : theme.accentColor;
 
 /// Opens the full-screen 5-Room **Pou-Style Zunify Pet House** (`PetRoomScreen`).
+/// Always uses `rootNavigator: true` so returning via Back button works cleanly
+/// from Home, Dock, Now Playing, Classic iPod, and Settings.
 Future<void> showPetStudioSheet(
   BuildContext context, {
   PetRoomType initialRoom = PetRoomType.kitchen,
 }) {
-  return Navigator.push<void>(
-    context,
-    MaterialPageRoute(
-      builder: (_) => PetRoomScreen(initialRoom: initialRoom),
+  return Navigator.of(context, rootNavigator: true).push<void>(
+    PageRouteBuilder<void>(
+      transitionDuration: const Duration(milliseconds: 240),
+      reverseTransitionDuration: const Duration(milliseconds: 200),
+      pageBuilder: (_, __, ___) => PetRoomScreen(initialRoom: initialRoom),
+      transitionsBuilder: (_, anim, __, child) {
+        final curve = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
+        return FadeTransition(
+          opacity: curve,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 0.05),
+              end: Offset.zero,
+            ).animate(curve),
+            child: child,
+          ),
+        );
+      },
     ),
   );
 }

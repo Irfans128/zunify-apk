@@ -475,12 +475,50 @@ class PetFoodItem {
       expGain: 25,
       tint: Color(0xFFEC4899),
     ),
+    PetFoodItem(
+      id: 'strawberry',
+      label: 'Stroberi Manis',
+      emoji: '🍓',
+      category: 'Buah',
+      costNotes: 5,
+      hungerGain: 14,
+      moodGain: 11,
+      healthGain: 10,
+      expGain: 7,
+      tint: Color(0xFFF43F5E),
+    ),
+    PetFoodItem(
+      id: 'fries',
+      label: 'Kentang Goreng',
+      emoji: '🍟',
+      category: 'Snack',
+      costNotes: 9,
+      hungerGain: 26,
+      moodGain: 16,
+      healthGain: 0,
+      expGain: 10,
+      tint: Color(0xFFEAB308),
+    ),
+    PetFoodItem(
+      id: 'pancake',
+      label: 'Pancake Madu',
+      emoji: '🥞',
+      category: 'Spesial',
+      costNotes: 15,
+      hungerGain: 42,
+      moodGain: 26,
+      healthGain: 4,
+      expGain: 17,
+      tint: Color(0xFFF59E0B),
+    ),
   ];
 
   static Map<String, int> get starterFridge => {
         'apple': 3,
+        'strawberry': 2,
         'donut': 2,
         'boba': 2,
+        'fries': 1,
         'burger': 1,
         'ramen': 1,
       };
@@ -638,6 +676,7 @@ class ZunifyPetState {
   final int highScoreFoodDrop;
   final int highScoreSkyJump;
   final int highScoreMemoryBeat;
+  final int highScoreBubblePop;
   final bool showOnHome;
   final bool showOnDock;
 
@@ -680,6 +719,7 @@ class ZunifyPetState {
     this.highScoreFoodDrop = 0,
     this.highScoreSkyJump = 0,
     this.highScoreMemoryBeat = 0,
+    this.highScoreBubblePop = 0,
     this.showOnHome = true,
     this.showOnDock = true,
   });
@@ -792,6 +832,7 @@ class ZunifyPetState {
     int? highScoreFoodDrop,
     int? highScoreSkyJump,
     int? highScoreMemoryBeat,
+    int? highScoreBubblePop,
     bool? showOnHome,
     bool? showOnDock,
   }) {
@@ -833,6 +874,8 @@ class ZunifyPetState {
           (highScoreSkyJump ?? this.highScoreSkyJump).clamp(0, 999999),
       highScoreMemoryBeat:
           (highScoreMemoryBeat ?? this.highScoreMemoryBeat).clamp(0, 999999),
+      highScoreBubblePop:
+          (highScoreBubblePop ?? this.highScoreBubblePop).clamp(0, 999999),
       showOnHome: showOnHome ?? this.showOnHome,
       showOnDock: showOnDock ?? this.showOnDock,
     );
@@ -872,6 +915,7 @@ class ZunifyPetState {
         'highScoreFoodDrop': highScoreFoodDrop,
         'highScoreSkyJump': highScoreSkyJump,
         'highScoreMemoryBeat': highScoreMemoryBeat,
+        'highScoreBubblePop': highScoreBubblePop,
         'showOnHome': showOnHome,
         'showOnDock': showOnDock,
       };
@@ -963,6 +1007,8 @@ class ZunifyPetState {
           ((m['highScoreSkyJump'] as num?)?.toInt() ?? 0).clamp(0, 999999),
       highScoreMemoryBeat:
           ((m['highScoreMemoryBeat'] as num?)?.toInt() ?? 0).clamp(0, 999999),
+      highScoreBubblePop:
+          ((m['highScoreBubblePop'] as num?)?.toInt() ?? 0).clamp(0, 999999),
       showOnHome: m['showOnHome'] is bool ? m['showOnHome'] as bool : true,
       showOnDock: m['showOnDock'] is bool ? m['showOnDock'] as bool : true,
     );

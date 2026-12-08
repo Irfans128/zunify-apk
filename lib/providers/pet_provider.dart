@@ -625,6 +625,7 @@ class PetProvider extends ChangeNotifier {
     int prevBest = switch (gameId) {
       'food_drop' => _state.highScoreFoodDrop,
       'sky_jump' => _state.highScoreSkyJump,
+      'bubble_pop' => _state.highScoreBubblePop,
       _ => _state.highScoreMemoryBeat,
     };
     final isNewBest = safeScore > prevBest && safeScore > 0;
@@ -633,22 +634,29 @@ class PetProvider extends ChangeNotifier {
     final int scoreCoins = switch (gameId) {
       'food_drop' => (safeScore ~/ 2) + bonusCoins,
       'sky_jump' => (safeScore ~/ 18) + bonusCoins,
+      'bubble_pop' => (safeScore ~/ 3) + bonusCoins,
       _ => safeScore * 4 + bonusCoins,
     };
-    final coinsEarned = scoreCoins.clamp(2, 180) + (isNewBest ? 10 : 0);
-    final expEarned = (8 + safeScore ~/ (gameId == 'sky_jump' ? 20 : 2)).clamp(8, 120);
+    final coinsEarned = scoreCoins.clamp(2, 220) + (isNewBest ? 12 : 0);
+    final expEarned = (8 +
+            safeScore ~/
+                (gameId == 'sky_jump'
+                    ? 20
+                    : (gameId == 'bubble_pop' ? 3 : 2)))
+        .clamp(8, 140);
 
     _state = _state.copyWith(
       notes: _state.notes + coinsEarned,
       mood: (_state.mood + 22.0).clamp(ZunifyPetState.minSafeStat, 100.0),
-      energy: (_state.energy - 9.0).clamp(ZunifyPetState.minSafeStat, 100.0),
-      hunger: (_state.hunger - 6.0).clamp(ZunifyPetState.minSafeStat, 100.0),
+      energy: (_state.energy - 8.0).clamp(ZunifyPetState.minSafeStat, 100.0),
+      hunger: (_state.hunger - 5.0).clamp(ZunifyPetState.minSafeStat, 100.0),
       cleanliness:
-          (_state.cleanliness - 5.0).clamp(ZunifyPetState.minSafeStat, 100.0),
+          (_state.cleanliness - 4.0).clamp(ZunifyPetState.minSafeStat, 100.0),
       isSleeping: false,
       highScoreFoodDrop: gameId == 'food_drop' ? bestScore : null,
       highScoreSkyJump: gameId == 'sky_jump' ? bestScore : null,
       highScoreMemoryBeat: gameId == 'memory_beat' ? bestScore : null,
+      highScoreBubblePop: gameId == 'bubble_pop' ? bestScore : null,
       lastDecayMs: DateTime.now().millisecondsSinceEpoch,
     );
     _syncSleepTicker();
