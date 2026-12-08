@@ -36,9 +36,9 @@ class _WhatsNewV3Sheet extends StatelessWidget {
     (
       icon: Icons.pets_rounded,
       color: Color(0xFFF59E0B),
-      title: 'Zunify Music Pet (4 Karakter Adaptif Tema)',
+      title: 'Zunify Music Pet — 5 Ruangan & 3 Mini Game!',
       subtitle:
-          'Pelihara Mochi, Boba, Yuki, atau Pipo yang ikut joget saat musik diputar! Dapatkan EXP & Nada (♪) dari menit dengerin lagu — 100% anti-mati.',
+          'Rawat Mochi, Boba, Yuki, atau Pipo ala Pou: suapin makan di Dapur, mandiin sabun & shower, tidurin, lempar bola, main Food Drop / Sky Jump / Memory Beat, & kumpulkan kostum pakai koin Nada (♪)!',
     ),
     (
       icon: Icons.palette_rounded,
