@@ -96,7 +96,10 @@ class SettingsScreen extends StatelessWidget {
               ),
             ),
             onPressed: () {
-              library.updateUserProfile(username: nameCtrl.text.trim());
+              final next = nameCtrl.text.trim();
+              if (next.isNotEmpty) {
+                library.updateUserProfile(username: next);
+              }
               Navigator.pop(ctx);
             },
             child: const Text(
@@ -145,12 +148,22 @@ class SettingsScreen extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 196),
           children: [
             Text(
+              'PREFERENSI',
+              style: TextStyle(
+                color: theme.isClassicIpod ? theme.ipodAccent : theme.accentText,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 1.4,
+              ),
+            ),
+            const SizedBox(height: 1),
+            Text(
               'Pengaturan',
               style: GoogleFonts.plusJakartaSans(
                 color: theme.textPrimary,
-                fontSize: 29,
+                fontSize: 28,
                 fontWeight: FontWeight.w900,
-                letterSpacing: -0.9,
+                letterSpacing: -0.8,
                 height: 1.08,
               ),
             ),
@@ -337,8 +350,8 @@ class SettingsScreen extends StatelessWidget {
                   Row(
                     children: [
                       _buildThemeQuickTile(
-                        title: 'Liquid',
-                        subtitle: 'Kaca',
+                        title: 'Liquid Glass',
+                        subtitle: 'Kaca Modern',
                         selected: !theme.isNeoBrutalism && !theme.isClassicIpod,
                         theme: theme,
                         accent: theme.isClassicIpod ? theme.ipodAccent : accent,
@@ -356,7 +369,7 @@ class SettingsScreen extends StatelessWidget {
                       ),
                       const SizedBox(width: 8),
                       _buildThemeQuickTile(
-                        title: 'Brutalism',
+                        title: 'Neo-Brutal',
                         subtitle: 'Editorial',
                         selected: theme.isNeoBrutalism,
                         theme: theme,
@@ -415,8 +428,8 @@ class SettingsScreen extends StatelessWidget {
                     child: Row(
                       children: [
                         Container(
-                          width: 34,
-                          height: 34,
+                          width: 36,
+                          height: 36,
                           decoration: BoxDecoration(
                             color: isBrutal
                                 ? const Color(0xFF1E293B)
@@ -424,7 +437,7 @@ class SettingsScreen extends StatelessWidget {
                                     theme.isLightCanvas ? 0.14 : 0.20,
                                   ),
                             borderRadius: BorderRadius.circular(
-                              isBrutal ? 9 : 10,
+                              isBrutal ? 9 : 11,
                             ),
                             border: isBrutal
                                 ? Border.all(
@@ -458,11 +471,12 @@ class SettingsScreen extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: theme.textPrimary,
-                                  fontSize: 14.0,
+                                  fontSize: 13.8,
                                   fontWeight: FontWeight.w700,
                                   letterSpacing: -0.15,
                                 ),
                               ),
+                              const SizedBox(height: 1.5),
                               Text(
                                 theme.isClassicIpod
                                     ? 'Bodi grafit gelap dengan kontras tinggi'
@@ -473,8 +487,8 @@ class SettingsScreen extends StatelessWidget {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: theme.textMuted,
-                                  fontSize: 11.0,
-                                  fontWeight: FontWeight.w600,
+                                  fontSize: 11.2,
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
                             ],
@@ -500,8 +514,9 @@ class SettingsScreen extends StatelessWidget {
                     icon: Icons.palette_rounded,
                     iconBg: const Color(0xFFEC4899),
                     title: 'Warna & Aksen',
+                    subtitle: 'Palet tombol & warna sampul dinamis',
                     valueText: theme.dynamicFullAccentEnabled
-                        ? 'Ikuti Sampul'
+                        ? 'Otomatis'
                         : theme.activePreset.name,
                     theme: theme,
                     onTap: () => _openColorMenuSheet(context),
@@ -513,8 +528,9 @@ class SettingsScreen extends StatelessWidget {
                     icon: Icons.lyrics_rounded,
                     iconBg: const Color(0xFF8B5CF6),
                     title: 'Pemutar & Lirik',
-                    valueText:
-                        '${theme.playerCoverStyle == 'vinyl' ? 'Vinyl' : 'Sampul 3D'} • ${player.waveformSeekbarEnabled ? 'Wave' : 'Garis'}',
+                    subtitle:
+                        '${theme.playerCoverStyle == 'vinyl' ? 'Vinyl Berputar' : 'Sampul 3D'} • ${player.waveformSeekbarEnabled ? 'Waveform' : 'Garis Minimal'}',
+                    valueText: 'Atur',
                     theme: theme,
                     onTap: () => _openPlayerLyricsMenuSheet(context),
                   ),
@@ -524,10 +540,11 @@ class SettingsScreen extends StatelessWidget {
                   _menuTile(
                     icon: Icons.auto_awesome_rounded,
                     iconBg: const Color(0xFFF43F5E),
-                    title: 'Selera Musik & Algoritma',
-                    valueText: library.hasTasteSeeds
-                        ? '${library.tasteSeedArtists.length} Artis • ${library.tasteSeedSongs.length} Lagu'
-                        : 'Atur',
+                    title: 'Selera Musik',
+                    subtitle: library.hasTasteSeeds
+                        ? '${library.tasteSeedArtists.length} artis & ${library.tasteSeedSongs.length} lagu pilihan'
+                        : 'Sesuaikan rekomendasi beranda & radio',
+                    valueText: library.hasTasteSeeds ? 'Ubah' : 'Atur',
                     theme: theme,
                     onTap: () {
                       Navigator.push(
@@ -548,10 +565,11 @@ class SettingsScreen extends StatelessWidget {
                     icon: Icons.pets_rounded,
                     iconBg: const Color(0xFFF59E0B),
                     title: 'Zunify Music Pet',
-                    valueText: context.select<PetProvider, String>(
+                    subtitle: context.select<PetProvider, String>(
                       (p) =>
                           '${p.state.name} • Lv.${p.state.level} • ♪ ${p.state.notes}',
                     ),
+                    valueText: 'Buka',
                     theme: theme,
                     onTap: () => showPetStudioSheet(context),
                   ),
@@ -580,22 +598,35 @@ class SettingsScreen extends StatelessWidget {
                         ),
                       ),
                       const Spacer(),
-                      Text(
-                        player.audioQualityTier == 'auto'
-                            ? player.autoQualitySummaryLabel
-                            : (player.audioQualityTier == 'lossless'
-                                ? 'FLAC Hi-Fi'
-                                : (player.audioQualityTier == 'high'
-                                    ? 'AAC Tinggi'
-                                    : (player.audioQualityTier == 'standard'
-                                        ? 'Standar'
-                                        : 'Hemat Data'))),
-                        style: TextStyle(
-                          color: theme.isClassicIpod
-                              ? theme.ipodAccent
-                              : theme.accentText,
-                          fontSize: 11.2,
-                          fontWeight: FontWeight.w800,
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: (theme.isClassicIpod
+                                  ? theme.ipodAccent
+                                  : accent)
+                              .withOpacity(0.14),
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                        child: Text(
+                          player.audioQualityTier == 'auto'
+                              ? player.autoQualitySummaryLabel
+                              : (player.audioQualityTier == 'lossless'
+                                  ? 'FLAC Hi-Fi'
+                                  : (player.audioQualityTier == 'high'
+                                      ? 'Tinggi • Opus+'
+                                      : (player.audioQualityTier == 'standard'
+                                          ? 'Standar'
+                                          : 'Hemat Data'))),
+                          style: TextStyle(
+                            color: theme.isClassicIpod
+                                ? theme.ipodAccent
+                                : theme.accentText,
+                            fontSize: 10.6,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                       ),
                     ],
@@ -668,7 +699,7 @@ class SettingsScreen extends StatelessWidget {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      'Auto (Sesuai Jaringan)',
+                                      'Otomatis (Sesuai Jaringan)',
                                       style: TextStyle(
                                         color: isAuto
                                             ? onQAccent
@@ -679,15 +710,15 @@ class SettingsScreen extends StatelessWidget {
                                     ),
                                     Text(
                                       isAuto
-                                          ? 'Aktif: ${player.networkQualityLabel} → ${player.effectiveQualityTier == 'high' ? 'Tinggi (AAC+)' : (player.effectiveQualityTier == 'standard' ? 'Standar (128k)' : 'Rendah (64k)')}'
-                                          : 'Otomatis atur Tinggi / Standar / Rendah sesuai sinyal',
+                                          ? 'Aktif: ${player.networkQualityLabel} → ${player.effectiveQualityTier == 'high' ? 'Tinggi (Opus+)' : (player.effectiveQualityTier == 'standard' ? 'Standar (~128k)' : 'Rendah (~64k)')}'
+                                          : 'Sesuaikan kualitas audio otomatis mengikuti sinyal',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
                                         color: isAuto
-                                            ? onQAccent.withOpacity(0.80)
+                                            ? onQAccent.withOpacity(0.82)
                                             : theme.textMuted,
-                                        fontSize: 10.4,
+                                        fontSize: 10.6,
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
@@ -711,7 +742,7 @@ class SettingsScreen extends StatelessWidget {
                     children: [
                       _buildQualityOption(
                         label: 'Rendah',
-                        sub: 'Hemat',
+                        sub: '~64k',
                         selected: player.audioQualityTier == 'low',
                         theme: theme,
                         accent: theme.isClassicIpod
@@ -722,7 +753,7 @@ class SettingsScreen extends StatelessWidget {
                       const SizedBox(width: 7),
                       _buildQualityOption(
                         label: 'Standar',
-                        sub: '128k',
+                        sub: '~128k',
                         selected: player.audioQualityTier == 'standard',
                         theme: theme,
                         accent: theme.isClassicIpod
@@ -733,7 +764,7 @@ class SettingsScreen extends StatelessWidget {
                       const SizedBox(width: 7),
                       _buildQualityOption(
                         label: 'Tinggi',
-                        sub: 'AAC+',
+                        sub: 'Opus+',
                         selected: player.audioQualityTier == 'high',
                         theme: theme,
                         accent: theme.isClassicIpod
@@ -754,17 +785,18 @@ class SettingsScreen extends StatelessWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 9),
                   Text(
                     player.audioQualityTier == 'auto'
-                        ? 'Auto adaptif hingga Tinggi (AAC+) saat Wi-Fi/5G kencang & hemat data saat sinyal lemah. Lossless tetap manual.'
+                        ? 'Adaptif hingga Tinggi (Opus+) di Wi-Fi/5G & hemat kuota saat sinyal lemah. Mode Lossless dipilih manual.'
                         : (player.audioQualityTier == 'lossless'
-                            ? 'Prioritas FLAC 16/24-bit (otomatis fallback YT Music Tinggi bila tidak tersedia).'
-                            : 'Unduhan offline otomatis menggunakan kualitas tinggi terbaik.'),
+                            ? 'Mengutamakan FLAC 16/24-bit dan otomatis beralih ke YT Music Tinggi jika lagu belum tersedia dalam FLAC.'
+                            : 'Unduhan offline selalu mengambil kualitas tinggi terbaik yang tersedia.'),
                     style: TextStyle(
                       color: theme.textMuted,
                       fontSize: 11.0,
-                      fontWeight: FontWeight.w600,
+                      height: 1.35,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -773,11 +805,10 @@ class SettingsScreen extends StatelessWidget {
                     icon: Icons.tune_rounded,
                     iconBg: const Color(0xFF10B981),
                     title: 'Pemutaran & Audio Pro',
+                    subtitle: 'Crossfade, lewati hening, Auto-Gain & USB DAC',
                     valueText: player.crossfadeSeconds == 0
-                        ? (player.skipSilenceEnabled
-                            ? 'Skip Silence'
-                            : 'Normal')
-                        : 'Automix ${player.crossfadeSeconds}s',
+                        ? (player.skipSilenceEnabled ? 'Hening Off' : 'Normal')
+                        : 'Mix ${player.crossfadeSeconds}d',
                     theme: theme,
                     onTap: () => _openPlaybackMenuSheet(context),
                   ),
@@ -786,10 +817,11 @@ class SettingsScreen extends StatelessWidget {
                     icon: Icons.equalizer_rounded,
                     iconBg: const Color(0xFFF59E0B),
                     title: 'Equalizer',
+                    subtitle: 'Preset suara, Bass Boost & limiter anti-clip',
                     valueText: player.eqEnabled
                         ? player.selectedEqPresetName
                         : (player.stereoBalance.abs() >= 0.04
-                            ? 'Balance L/R'
+                            ? 'Seimbang L/R'
                             : 'Mati'),
                     theme: theme,
                     onTap: () {
@@ -811,6 +843,7 @@ class SettingsScreen extends StatelessWidget {
                         icon: Icons.bolt_rounded,
                         iconBg: const Color(0xFF0EA5E9),
                         title: 'Smart Audio Cache',
+                        subtitle: 'Putar ulang instan & lebih hemat kuota',
                         valueText: cacheStats.enabled
                             ? '${cacheStats.formattedUsage} / ${cacheStats.maxMb} MB'
                             : 'Mati',
@@ -836,6 +869,7 @@ class SettingsScreen extends StatelessWidget {
                     icon: Icons.new_releases_rounded,
                     iconBg: const Color(0xFF8B5CF6),
                     title: 'Apa yang Baru di v$kAppVersion',
+                    subtitle: 'Ringkasan fitur & pembaruan terbaru',
                     valueText: 'Lihat',
                     theme: theme,
                     onTap: () => showWhatsNewV3Sheet(context),
@@ -845,6 +879,7 @@ class SettingsScreen extends StatelessWidget {
                     icon: Icons.system_update_rounded,
                     iconBg: const Color(0xFF14B8A6),
                     title: 'Pembaruan Aplikasi',
+                    subtitle: 'Periksa versi terbaru Zunify',
                     valueText: 'v$kAppVersion',
                     theme: theme,
                     onTap: () => runManualUpdateCheck(context),
@@ -853,7 +888,8 @@ class SettingsScreen extends StatelessWidget {
                   _menuTile(
                     icon: Icons.flash_on_rounded,
                     iconBg: const Color(0xFF22C55E),
-                    title: 'ZunifyG • Ultra-Lite',
+                    title: 'ZunifyG (Ultra-Lite)',
+                    subtitle: 'Versi super ringan untuk HP spek rendah',
                     valueText: 'Unduh',
                     theme: theme,
                     onTap: () async {
@@ -861,7 +897,7 @@ class SettingsScreen extends StatelessWidget {
                       messenger.showSnackBar(
                         const SnackBar(
                           duration: Duration(seconds: 1),
-                          content: Text('Mengambil link ZunifyG...'),
+                          content: Text('Mengambil tautan ZunifyG...'),
                         ),
                       );
                       final info =
@@ -872,7 +908,7 @@ class SettingsScreen extends StatelessWidget {
                         messenger.showSnackBar(
                           const SnackBar(
                             content: Text(
-                              'ZunifyG belum tersedia atau koneksi gagal.',
+                              'ZunifyG belum tersedia atau koneksi sedang bermasalah.',
                             ),
                           ),
                         );
@@ -886,6 +922,7 @@ class SettingsScreen extends StatelessWidget {
                     icon: Icons.qr_code_2_rounded,
                     iconBg: const Color(0xFFF43F5E),
                     title: 'Donasi QRIS',
+                    subtitle: 'Bantu dukung pengembangan Zunify',
                     valueText: 'Dukung',
                     theme: theme,
                     onTap: () => showQrisDonationSheet(context),
@@ -915,7 +952,7 @@ class SettingsScreen extends StatelessWidget {
                       ),
                       const SizedBox(width: 7),
                       Text(
-                        'Zunify v$kAppVersion • Create by Fannz/Irfan',
+                        'Zunify v$kAppVersion • Dibuat oleh Fannz (Irfan)',
                         style: TextStyle(
                           color: theme.textSecondary,
                           fontSize: 12.2,
@@ -924,14 +961,25 @@ class SettingsScreen extends StatelessWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'WA (+6283122013652)  •  TikTok (@fannnamikaze_)',
-                    style: TextStyle(
-                      color: theme.textMuted,
-                      fontSize: 11.2,
-                      fontWeight: FontWeight.w600,
-                    ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      _contactChip(
+                        context: context,
+                        label: 'WA: +62 831-2201-3652',
+                        copyValue: '+6283122013652',
+                        theme: theme,
+                      ),
+                      _contactChip(
+                        context: context,
+                        label: 'TikTok: @fannnamikaze_',
+                        copyValue: '@fannnamikaze_',
+                        theme: theme,
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -1187,31 +1235,74 @@ class SettingsScreen extends StatelessWidget {
     );
   }
 
+  Widget _contactChip({
+    required BuildContext context,
+    required String label,
+    required String copyValue,
+    required ThemeProvider theme,
+  }) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        Clipboard.setData(ClipboardData(text: copyValue));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 1),
+            content: Text('Disalin: $copyValue'),
+          ),
+        );
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+        decoration: BoxDecoration(
+          color: theme.subtleFill,
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(
+            color: theme.isNeoBrutalism
+                ? theme.brutalBorderColor
+                : theme.dividerColor,
+            width: theme.isNeoBrutalism ? 1.2 : 0.7,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: theme.textMuted,
+            fontSize: 10.6,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _menuTile({
     required IconData icon,
     required Color iconBg,
     required String title,
+    String? subtitle,
     required String valueText,
     required ThemeProvider theme,
     required VoidCallback onTap,
   }) {
     final isBrutal = theme.isNeoBrutalism;
     return IosSpringButton(
-      scaleDown: 0.97,
+      scaleDown: 0.98,
       borderRadius: 12,
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 11),
+        padding: EdgeInsets.symmetric(vertical: subtitle != null ? 9.5 : 11),
         child: Row(
           children: [
             Container(
-              width: 34,
-              height: 34,
+              width: 36,
+              height: 36,
               decoration: BoxDecoration(
                 color: isBrutal
                     ? iconBg
                     : iconBg.withOpacity(theme.isLightCanvas ? 0.14 : 0.18),
-                borderRadius: BorderRadius.circular(isBrutal ? 9 : 10),
+                borderRadius: BorderRadius.circular(isBrutal ? 9 : 11),
                 border: isBrutal
                     ? Border.all(color: theme.brutalBorderColor, width: 1.6)
                     : null,
@@ -1224,38 +1315,64 @@ class SettingsScreen extends StatelessWidget {
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: theme.textPrimary,
-                  fontSize: 14.2,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.15,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: theme.textPrimary,
+                      fontSize: 13.8,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.15,
+                    ),
+                  ),
+                  if (subtitle != null && subtitle.isNotEmpty) ...[
+                    const SizedBox(height: 1.5),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: theme.textMuted,
+                        fontSize: 11.2,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
             const SizedBox(width: 8),
             ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 132),
-              child: Text(
-                valueText,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.right,
-                style: TextStyle(
-                  color: theme.textMuted,
-                  fontSize: 12.2,
-                  fontWeight: FontWeight.w600,
+              constraints: const BoxConstraints(maxWidth: 116),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                decoration: BoxDecoration(
+                  color: theme.subtleFill,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  valueText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    color: theme.textSecondary,
+                    fontSize: 11.0,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ),
-            const SizedBox(width: 3),
+            const SizedBox(width: 2),
             Icon(
               Icons.chevron_right_rounded,
               color: theme.textMuted.withOpacity(0.75),
-              size: 19,
+              size: 18,
             ),
           ],
         ),
@@ -1267,7 +1384,63 @@ class SettingsScreen extends StatelessWidget {
     return Divider(
       color: theme.dividerColor,
       height: 1,
-      indent: 46,
+      thickness: 0.7,
+      indent: 48,
+    );
+  }
+
+  Widget _sheetHeader(
+    BuildContext context, {
+    required String title,
+    required ThemeProvider theme,
+    Widget? badge,
+  }) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.plusJakartaSans(
+              color: theme.textPrimary,
+              fontSize: 18,
+              fontWeight: FontWeight.w900,
+              letterSpacing: -0.3,
+            ),
+          ),
+        ),
+        if (badge != null) ...[
+          badge,
+          const SizedBox(width: 8),
+        ],
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            Navigator.of(context).pop();
+          },
+          child: Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: theme.subtleFill,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: theme.isNeoBrutalism
+                    ? theme.brutalBorderColor
+                    : theme.dividerColor,
+                width: theme.isNeoBrutalism ? 1.5 : 0.8,
+              ),
+            ),
+            child: Icon(
+              Icons.close_rounded,
+              color: theme.textSecondary,
+              size: 17,
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1293,16 +1466,9 @@ class SettingsScreen extends StatelessWidget {
                 children: [
                   _sheetHandle(theme),
                   const SizedBox(height: 14),
-                  Text(
-                    'Warna & Aksen',
-                    style: GoogleFonts.plusJakartaSans(
-                      color: theme.textPrimary,
-                      fontSize: 17.5,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
+                  _sheetHeader(context, title: 'Warna & Aksen', theme: theme),
                   const SizedBox(height: 6),
-                  SwitchListTile(
+                  SwitchListTile.adaptive(
                     contentPadding: EdgeInsets.zero,
                     title: Text(
                       'Ikuti Warna Sampul Lagu',
@@ -1313,11 +1479,11 @@ class SettingsScreen extends StatelessWidget {
                       ),
                     ),
                     subtitle: Text(
-                      'Aksen tombol otomatis mengikuti warna cover aktif',
+                      'Warna tombol otomatis mengikuti sampul lagu yang diputar',
                       style: TextStyle(
                         color: theme.textMuted,
                         fontSize: 11.4,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                     value: theme.dynamicFullAccentEnabled,
@@ -1328,7 +1494,7 @@ class SettingsScreen extends StatelessWidget {
                     },
                   ),
                   if (isLiquid)
-                    SwitchListTile(
+                    SwitchListTile.adaptive(
                       contentPadding: EdgeInsets.zero,
                       title: Text(
                         'Cahaya Latar Sampul',
@@ -1343,7 +1509,7 @@ class SettingsScreen extends StatelessWidget {
                         style: TextStyle(
                           color: theme.textMuted,
                           fontSize: 11.4,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                       value: theme.dynamicAlbumColorEnabled,
@@ -1512,13 +1678,10 @@ class SettingsScreen extends StatelessWidget {
                   children: [
                     _sheetHandle(theme),
                     const SizedBox(height: 14),
-                    Text(
-                      'Pemutar & Lirik',
-                      style: GoogleFonts.plusJakartaSans(
-                        color: theme.textPrimary,
-                        fontSize: 17.5,
-                        fontWeight: FontWeight.w900,
-                      ),
+                    _sheetHeader(
+                      context,
+                      title: 'Pemutar & Lirik',
+                      theme: theme,
                     ),
                     const SizedBox(height: 16),
 
@@ -1797,15 +1960,12 @@ class SettingsScreen extends StatelessWidget {
                     children: [
                       _sheetHandle(theme),
                       const SizedBox(height: 14),
-                      Text(
-                        'Smart Audio Cache',
-                        style: GoogleFonts.plusJakartaSans(
-                          color: theme.textPrimary,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w900,
-                        ),
+                      _sheetHeader(
+                        ctx,
+                        title: 'Smart Audio Cache',
+                        theme: theme,
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 5),
                       Text(
                         'Simpan lagu yang baru diputar sementara agar putar ulang instan 0 detik dan lebih hemat kuota.',
                         style: TextStyle(
@@ -1882,10 +2042,10 @@ class SettingsScreen extends StatelessWidget {
                         children: [
                           for (final opt in const [
                             (0, 'Mati'),
-                            (150, '150M'),
-                            (300, '300M'),
-                            (500, '500M'),
-                            (1024, '1GB'),
+                            (150, '150 MB'),
+                            (300, '300 MB'),
+                            (500, '500 MB'),
+                            (1024, '1 GB'),
                           ]) ...[
                             _optionSegmentButton(
                               label: opt.$2,
@@ -1971,7 +2131,12 @@ class SettingsScreen extends StatelessWidget {
       backgroundColor: Colors.transparent,
       builder: (_) => Consumer2<PlayerProvider, ThemeProvider>(
         builder: (context, player, theme, _) {
-          final accent = theme.accentColor;
+          final accent = theme.isClassicIpod
+              ? theme.ipodAccent
+              : theme.accentColor;
+          final switchAccent = theme.isClassicIpod
+              ? theme.ipodAccent
+              : theme.accentText;
           final dac = player.usbDacStatus;
           final bool api34Ok = dac['supportedApi'] == true;
           final bool usbConnected = dac['usbConnected'] == true;
@@ -2015,41 +2180,32 @@ class SettingsScreen extends StatelessWidget {
                   children: [
                     _sheetHandle(theme),
                     const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Pemutaran & Audio Pro',
-                            style: TextStyle(
-                              color: theme.textPrimary,
-                              fontSize: 17.5,
-                              fontWeight: FontWeight.w900,
-                            ),
+                    _sheetHeader(
+                      context,
+                      title: 'Pemutaran & Audio Pro',
+                      theme: theme,
+                      badge: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accent.withOpacity(0.16),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          'Dual-Deck',
+                          style: TextStyle(
+                            color: switchAccent,
+                            fontSize: 10.2,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: accent.withOpacity(0.16),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            'Dual-Deck DSP',
-                            style: TextStyle(
-                              color: theme.accentText,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                     const SizedBox(height: 14),
                     _sheetSubLabel(
-                      'Automix Crossfade (True Dual-Deck Overlap)',
+                      'Automix Crossfade (Transisi Halus Antar Lagu)',
                       theme,
                     ),
                     const SizedBox(height: 8),
@@ -2057,7 +2213,7 @@ class SettingsScreen extends StatelessWidget {
                       children: [0, 3, 4, 6, 8].map((sec) {
                         final selected = player.crossfadeSeconds == sec;
                         return _optionSegmentButton(
-                          label: sec == 0 ? 'Off' : '${sec}s',
+                          label: sec == 0 ? 'Mati' : '${sec} dtk',
                           selected: selected,
                           theme: theme,
                           accent: accent,
@@ -2067,10 +2223,10 @@ class SettingsScreen extends StatelessWidget {
                         ..removeLast(),
                     ),
                     const SizedBox(height: 12),
-                    SwitchListTile(
+                    SwitchListTile.adaptive(
                       contentPadding: EdgeInsets.zero,
                       title: Text(
-                        'Skip Silence (Lewati Hening)',
+                        'Lewati Jeda Hening',
                         style: TextStyle(
                           color: theme.textPrimary,
                           fontSize: 14,
@@ -2078,21 +2234,21 @@ class SettingsScreen extends StatelessWidget {
                         ),
                       ),
                       subtitle: Text(
-                        'Otomatis memangkas jeda hening di awal/akhir lagu',
+                        'Pangkas otomatis bagian senyap di awal & akhir lagu',
                         style: TextStyle(
                           color: theme.textMuted,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 11.4,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                       value: player.skipSilenceEnabled,
-                      activeColor: theme.accentText,
+                      activeColor: switchAccent,
                       onChanged: (v) => player.setSkipSilenceEnabled(v),
                     ),
-                    SwitchListTile(
+                    SwitchListTile.adaptive(
                       contentPadding: EdgeInsets.zero,
                       title: Text(
-                        'Normalisasi Volume (Auto-Gain)',
+                        'Normalisasi Volume',
                         style: TextStyle(
                           color: theme.textPrimary,
                           fontSize: 14,
@@ -2100,22 +2256,22 @@ class SettingsScreen extends StatelessWidget {
                         ),
                       ),
                       subtitle: Text(
-                        'Menjaga volume lagu FLAC & lama tetap seimbang (DSP)',
+                        'Jaga volume lagu FLAC & lama tetap seimbang',
                         style: TextStyle(
                           color: theme.textMuted,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 11.4,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                       value: player.loudnessNormEnabled,
-                      activeColor: theme.accentText,
+                      activeColor: switchAccent,
                       onChanged: (v) => player.setLoudnessNormEnabled(v),
                     ),
                     if (player.loudnessNormEnabled) ...[
                       Row(
                         children: [
                           _optionSegmentButton(
-                            label: 'Lembut (+2.5dB)',
+                            label: 'Lembut +2.5dB',
                             selected: player.loudnessGainMb <= 280,
                             theme: theme,
                             accent: accent,
@@ -2123,7 +2279,7 @@ class SettingsScreen extends StatelessWidget {
                           ),
                           const SizedBox(width: 6),
                           _optionSegmentButton(
-                            label: 'Seimbang (+3.5dB)',
+                            label: 'Normal +3.5dB',
                             selected: player.loudnessGainMb > 280 &&
                                 player.loudnessGainMb < 480,
                             theme: theme,
@@ -2132,7 +2288,7 @@ class SettingsScreen extends StatelessWidget {
                           ),
                           const SizedBox(width: 6),
                           _optionSegmentButton(
-                            label: 'Kuat (+5.5dB)',
+                            label: 'Kuat +5.5dB',
                             selected: player.loudnessGainMb >= 480,
                             theme: theme,
                             accent: accent,
@@ -2142,10 +2298,10 @@ class SettingsScreen extends StatelessWidget {
                       ),
                       const SizedBox(height: 8),
                     ],
-                    SwitchListTile(
+                    SwitchListTile.adaptive(
                       contentPadding: EdgeInsets.zero,
                       title: Text(
-                        'Prioritas Hi-Res 24-bit (DASH)',
+                        'Prioritas Hi-Res 24-bit',
                         style: TextStyle(
                           color: theme.textPrimary,
                           fontSize: 14,
@@ -2153,15 +2309,15 @@ class SettingsScreen extends StatelessWidget {
                         ),
                       ),
                       subtitle: Text(
-                        'Coba FLAC 24-bit/96–192kHz dulu saat mode Lossless aktif',
+                        'Utamakan FLAC 24-bit (96–192 kHz) saat mode Lossless aktif',
                         style: TextStyle(
                           color: theme.textMuted,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 11.4,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                       value: player.hiRes24BitEnabled,
-                      activeColor: theme.accentText,
+                      activeColor: switchAccent,
                       onChanged: (v) => player.setHiRes24BitEnabled(v),
                     ),
                     const SizedBox(height: 6),
@@ -2233,18 +2389,26 @@ class SettingsScreen extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 6),
-                    SwitchListTile(
+                    SwitchListTile.adaptive(
                       contentPadding: EdgeInsets.zero,
                       title: Text(
-                        'Putar Otomatis Saat Antrean Habis',
+                        'Putar Otomatis (Radio)',
                         style: TextStyle(
                           color: theme.textPrimary,
                           fontSize: 14,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
+                      subtitle: Text(
+                        'Lanjutkan lagu serupa saat antrean selesai',
+                        style: TextStyle(
+                          color: theme.textMuted,
+                          fontSize: 11.4,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
                       value: player.autoplayEnabled,
-                      activeColor: theme.accentText,
+                      activeColor: switchAccent,
                       onChanged: (v) => player.setAutoplayEnabled(v),
                     ),
                   ],
@@ -2340,14 +2504,16 @@ class SettingsScreen extends StatelessWidget {
                 const SizedBox(width: 5),
               ],
               Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: selected ? onSelectedColor : theme.textPrimary,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 11.8,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: selected ? onSelectedColor : theme.textPrimary,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 11.6,
+                    ),
                   ),
                 ),
               ),

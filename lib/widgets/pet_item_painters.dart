@@ -482,22 +482,23 @@ class PouStatusDial extends StatelessWidget {
                   ),
               ],
             ),
-            const SizedBox(height: 3),
+            const SizedBox(height: 2.5),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.2),
               decoration: BoxDecoration(
-                color: Colors.black.withOpacity(active ? 0.72 : 0.48),
+                color: Colors.black.withOpacity(active ? 0.78 : 0.52),
                 borderRadius: BorderRadius.circular(99),
                 border: Border.all(
-                  color: active ? ringColor.withOpacity(0.85) : Colors.white12,
+                  color: active ? ringColor.withOpacity(0.90) : Colors.white12,
                   width: 0.9,
                 ),
               ),
               child: Text(
-                '${percent.round()}%',
+                '$label ${percent.round()}%',
+                maxLines: 1,
                 style: TextStyle(
                   color: isLow ? const Color(0xFFFFB3C1) : Colors.white,
-                  fontSize: 9.5,
+                  fontSize: 8.6,
                   fontWeight: FontWeight.w900,
                 ),
               ),

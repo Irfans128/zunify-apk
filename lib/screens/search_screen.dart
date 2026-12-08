@@ -417,8 +417,11 @@ class _SearchScreenState extends State<SearchScreen> {
 
   bool _lyricSearchMode = false;
   bool _isSearching = false;
+  bool _hasSearched = false;
   bool _showingSuggestions = false;
   bool _expandAllHistory = false;
+  String _lastSearchedQuery = '';
+  int _searchSeq = 0;
   Timer? _debounceTimer;
 
   @override
@@ -482,9 +485,13 @@ class _SearchScreenState extends State<SearchScreen> {
     _debounceTimer?.cancel();
     final trimmed = text.trim();
     if (trimmed.isEmpty) {
+      _searchSeq++;
       setState(() {
         _suggestions = [];
         _showingSuggestions = false;
+        _isSearching = false;
+        _hasSearched = false;
+        _lastSearchedQuery = '';
         _results = [];
         _lyricSnippetsByVideoId = {};
         _matchedArtist = null;
@@ -513,10 +520,10 @@ class _SearchScreenState extends State<SearchScreen> {
       _showingSuggestions = true;
     });
 
-    _debounceTimer = Timer(const Duration(milliseconds: 200), () async {
+    _debounceTimer = Timer(const Duration(milliseconds: 160), () async {
       final fetched = await widget.ytMusicService.getSearchSuggestions(trimmed);
       if (!mounted) return;
-      if (_searchController.text.trim() == trimmed) {
+      if (_searchController.text.trim() == trimmed && _showingSuggestions) {
         setState(() {
           _suggestions = fetched;
         });
@@ -530,6 +537,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }) async {
     final clean = query.trim();
     if (clean.isEmpty) return;
+    final seq = ++_searchSeq;
     _debounceTimer?.cancel();
     _searchFocusNode.unfocus();
     _searchController.text = clean;
@@ -541,14 +549,17 @@ class _SearchScreenState extends State<SearchScreen> {
 
     setState(() {
       _isSearching = true;
+      _hasSearched = true;
+      _lastSearchedQuery = clean;
       _showingSuggestions = false;
+      _matchedArtist = null;
       _lyricSnippetsByVideoId = {};
     });
 
     if (_lyricSearchMode) {
       final lyricHits =
           await widget.ytMusicService.searchSongsByLyrics(clean);
-      if (!mounted) return;
+      if (!mounted || seq != _searchSeq) return;
       final snippets = <String, String>{};
       final songs = <ZunifySong>[];
       for (final hit in lyricHits) {
@@ -571,23 +582,26 @@ class _SearchScreenState extends State<SearchScreen> {
       clean,
       limit: 25,
     );
-    ZunifyArtistSummary? topArtist;
-    if (allowArtistCard && res.isNotEmpty) {
-      try {
-        topArtist = await widget.ytMusicService.resolveArtistForSearchQuery(
-          clean,
-          res,
-        );
-      } catch (_) {}
-    }
+    if (!mounted || seq != _searchSeq) return;
 
-    if (!mounted) return;
+    // Render songs immediately without blocking on Artist Profile browse request!
     setState(() {
       _results = res;
-      _matchedArtist = topArtist;
+      _matchedArtist = null;
       _isSearching = false;
       _showingSuggestions = false;
     });
+
+    if (allowArtistCard && res.isNotEmpty) {
+      unawaited(() async {
+        try {
+          final topArtist = await widget.ytMusicService
+              .resolveArtistForSearchQuery(clean, res);
+          if (!mounted || seq != _searchSeq || topArtist == null) return;
+          setState(() => _matchedArtist = topArtist);
+        } catch (_) {}
+      }());
+    }
   }
 
   /// Custom In-App Multilingual Voice Search Sheet (Liquid Glass & Neo-Brutalism — No Google Popup)
@@ -1192,9 +1206,13 @@ class _SearchScreenState extends State<SearchScreen> {
                       IosSpringButton(
                         borderRadius: 18,
                         onTap: () {
+                          _searchSeq++;
                           _debounceTimer?.cancel();
                           _searchController.clear();
                           setState(() {
+                            _isSearching = false;
+                            _hasSearched = false;
+                            _lastSearchedQuery = '';
                             _results = [];
                             _lyricSnippetsByVideoId = {};
                             _matchedArtist = null;
@@ -1315,7 +1333,9 @@ class _SearchScreenState extends State<SearchScreen> {
                     : (_showingSuggestions && _suggestions.isNotEmpty)
                         ? _buildLiveSuggestionsList(theme)
                         : _results.isEmpty
-                            ? _buildBrowseAndSuggestions(theme, accent)
+                            ? (_hasSearched
+                                ? _buildEmptySearchState(theme, accent)
+                                : _buildBrowseAndSuggestions(theme, accent))
                             : _buildSearchResultsList(theme, accent),
               ),
             ],
@@ -1439,9 +1459,100 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
+  Widget _buildEmptySearchState(ThemeProvider theme, Color accent) {
+    final effAccent = theme.isClassicIpod ? theme.ipodAccent : accent;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 150),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 60,
+              height: 60,
+              decoration: BoxDecoration(
+                color: effAccent.withOpacity(0.14),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: theme.isNeoBrutalism
+                      ? theme.brutalBorderColor
+                      : effAccent.withOpacity(0.35),
+                  width: theme.isNeoBrutalism ? 2.0 : 1.0,
+                ),
+              ),
+              child: Icon(
+                _lyricSearchMode
+                    ? Icons.lyrics_rounded
+                    : Icons.search_off_rounded,
+                color: effAccent,
+                size: 28,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Lagu tidak ditemukan',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.plusJakartaSans(
+                color: theme.textPrimary,
+                fontSize: 16.5,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              _lyricSearchMode
+                  ? 'Coba masukkan potongan lirik yang lebih spesifik atau beralih ke mode Lagu & Artis.'
+                  : 'Tidak ada hasil untuk “$_lastSearchedQuery”. Cek ejaan atau tambahkan nama artisnya.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: theme.textMuted,
+                fontSize: 12.4,
+                height: 1.4,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IosGlassPillButton(
+                  icon: Icons.refresh_rounded,
+                  label: 'Coba Lagi',
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  activeColor: effAccent,
+                  isActive: true,
+                  onTap: () => _performSearch(_lastSearchedQuery),
+                ),
+                const SizedBox(width: 8),
+                IosGlassPillButton(
+                  icon: Icons.close_rounded,
+                  label: 'Kembali',
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  activeColor: effAccent,
+                  isActive: false,
+                  onTap: () {
+                    _searchSeq++;
+                    _searchController.clear();
+                    setState(() {
+                      _hasSearched = false;
+                      _lastSearchedQuery = '';
+                      _results = [];
+                    });
+                  },
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildSearchResultsList(ThemeProvider theme, Color accent) {
     final hasArtistCard = _matchedArtist != null;
-    final totalCount = _results.length + (hasArtistCard ? 1 : 0);
+    final totalCount = _results.length + (hasArtistCard ? 2 : 1);
 
     return ListView.builder(
       padding: const EdgeInsets.only(bottom: 176),
@@ -1449,7 +1560,41 @@ class _SearchScreenState extends State<SearchScreen> {
       cacheExtent: 500,
       itemCount: totalCount,
       itemBuilder: (context, idx) {
-        if (hasArtistCard && idx == 0) {
+        if (idx == 0) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _lyricSearchMode
+                        ? '${_results.length} kecocokan lirik'
+                        : '${_results.length} lagu resmi diprioritaskan',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: theme.textMuted,
+                      fontSize: 11.4,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                Text(
+                  'YT Music',
+                  style: TextStyle(
+                    color: theme.isClassicIpod
+                        ? theme.ipodAccent
+                        : theme.accentText,
+                    fontSize: 10.6,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+        final shiftedIdx = idx - 1;
+        if (hasArtistCard && shiftedIdx == 0) {
           final artist = _matchedArtist!;
           return Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -1555,7 +1700,7 @@ class _SearchScreenState extends State<SearchScreen> {
           );
         }
 
-        final songIdx = hasArtistCard ? idx - 1 : idx;
+        final songIdx = hasArtistCard ? shiftedIdx - 1 : shiftedIdx;
         final item = _results[songIdx];
         final snippet = _lyricSnippetsByVideoId[item.videoId];
         if (snippet == null) {

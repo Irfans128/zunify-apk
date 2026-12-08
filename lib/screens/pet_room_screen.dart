@@ -65,7 +65,9 @@ class _PetRoomScreenState extends State<PetRoomScreen>
   Offset? _dragPointerGlobal;
 
   // Bathroom interactive tool state ('soap' | 'shower' | null)
+  // `_armedBathTool` lets user tap once to equip tool & rub directly on pet!
   String? _activeBathTool;
+  String? _armedBathTool;
   Offset _bathToolLocal = Offset.zero;
   double _showerAnimPhase = 0.0;
   double _scrubHapticAccum = 0.0;
@@ -116,7 +118,8 @@ class _PetRoomScreenState extends State<PetRoomScreen>
     if (_roomIndex == room.index) return;
     HapticFeedback.selectionClick();
     setState(() {
-      if (pushHistory) {
+      if (pushHistory ||
+          (room == PetRoomType.shopLab && _currentRoom != PetRoomType.shopLab)) {
         if (_roomHistory.isEmpty || _roomHistory.last != _currentRoom) {
           _roomHistory.add(_currentRoom);
         }
@@ -130,6 +133,7 @@ class _PetRoomScreenState extends State<PetRoomScreen>
       _draggingFood = null;
       _dragPointerGlobal = null;
       _activeBathTool = null;
+      _armedBathTool = null;
       _mouthOpen = 0.0;
       _lookAt = Offset.zero;
     });
@@ -153,6 +157,7 @@ class _PetRoomScreenState extends State<PetRoomScreen>
       _draggingFood = null;
       _dragPointerGlobal = null;
       _activeBathTool = null;
+      _armedBathTool = null;
       _mouthOpen = 0.0;
       _lookAt = Offset.zero;
     });
@@ -160,11 +165,14 @@ class _PetRoomScreenState extends State<PetRoomScreen>
   }
 
   void _handleBack() {
-    if (_draggingFood != null || _activeBathTool != null) {
+    if (_draggingFood != null ||
+        _activeBathTool != null ||
+        _armedBathTool != null) {
       setState(() {
         _draggingFood = null;
         _dragPointerGlobal = null;
         _activeBathTool = null;
+        _armedBathTool = null;
         _mouthOpen = 0.0;
         _lookAt = Offset.zero;
       });
@@ -683,8 +691,19 @@ class _PetRoomScreenState extends State<PetRoomScreen>
           : _dragPointerGlobal!;
     }
 
-    return PopScope(
-      canPop: !canReturnToRoom && _draggingFood == null && _activeBathTool == null,
+    final mq = MediaQuery.of(context);
+    return MediaQuery(
+      data: mq.copyWith(
+        textScaler: mq.textScaler.clamp(
+          minScaleFactor: 0.85,
+          maxScaleFactor: 1.08,
+        ),
+      ),
+      child: PopScope(
+      canPop: !canReturnToRoom &&
+          _draggingFood == null &&
+          _activeBathTool == null &&
+          _armedBathTool == null,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
           _handleBack();
@@ -737,46 +756,21 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                     padding: const EdgeInsets.fromLTRB(12, 6, 12, 5),
                     child: Row(
                       children: [
-                        if (canReturnToRoom)
-                          Pou3DButton(
-                            color: const Color(0xFFF97316),
-                            borderRadius: 99,
-                            depth: 3.5,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 11,
-                              vertical: 8,
-                            ),
-                            onTap: _returnFromShop,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(
-                                  Icons.arrow_back_rounded,
-                                  color: Colors.white,
-                                  size: 17,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  returnRoomLabel,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          )
-                        else
-                          PouCircle3DBtn(
-                            icon: Icons.arrow_back_ios_new_rounded,
-                            size: 42,
-                            iconSize: 18,
-                            color: const Color(0xFF28324B),
-                            tooltip: 'Kembali ke Zunify',
-                            onTap: _handleBack,
-                          ),
-                        const SizedBox(width: 8),
+                        PouCircle3DBtn(
+                          icon: canReturnToRoom
+                              ? Icons.arrow_back_rounded
+                              : Icons.arrow_back_ios_new_rounded,
+                          size: 40,
+                          iconSize: canReturnToRoom ? 20 : 17,
+                          color: canReturnToRoom
+                              ? const Color(0xFFF97316)
+                              : const Color(0xFF28324B),
+                          tooltip: canReturnToRoom
+                              ? 'Kembali ke $returnRoomLabel'
+                              : 'Kembali ke Zunify',
+                          onTap: _handleBack,
+                        ),
+                        const SizedBox(width: 7),
                         PouCoinBadge(
                           notes: st.notes,
                           showPlus: !isShopRoom,
@@ -786,94 +780,97 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                             }
                           },
                         ),
-                        const Spacer(),
-                        // Name + Level + EXP mini bar pill!
-                        GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => _openPetSettingsSheet(theme),
-                          child: Container(
-                            padding: const EdgeInsets.only(bottom: 2.5),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF0F172A),
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(
-                                color: const Color(0xFF141824),
-                                width: 2.0,
-                              ),
-                            ),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                gradient: const LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [Color(0xFF334155), Color(0xFF1E293B)],
+                        const SizedBox(width: 8),
+                        // Name + Level + EXP mini bar pill (Flexible: ZERO overflow on 320dp phones!)
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => _openPetSettingsSheet(theme),
+                              child: Container(
+                                padding: const EdgeInsets.only(bottom: 2.5),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF0F172A),
+                                  borderRadius: BorderRadius.circular(18),
+                                  border: Border.all(
+                                    color: const Color(0xFF141824),
+                                    width: 2.0,
+                                  ),
                                 ),
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  Row(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    gradient: const LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [Color(0xFF334155), Color(0xFF1E293B)],
+                                    ),
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: Column(
                                     mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment: CrossAxisAlignment.end,
                                     children: [
-                                      ConstrainedBox(
-                                        constraints:
-                                            const BoxConstraints(maxWidth: 74),
-                                        child: Text(
-                                          st.name,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 11.8,
-                                            fontWeight: FontWeight.w900,
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              st.name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 11.4,
+                                                fontWeight: FontWeight.w900,
+                                              ),
+                                            ),
                                           ),
-                                        ),
+                                          const SizedBox(width: 4),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 5.5,
+                                              vertical: 1.5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: accent,
+                                              borderRadius:
+                                                  BorderRadius.circular(99),
+                                            ),
+                                            child: Text(
+                                              'Lv.${st.level}',
+                                              style: const TextStyle(
+                                                color: Color(0xFF111111),
+                                                fontSize: 9.4,
+                                                fontWeight: FontWeight.w900,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(width: 5),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 1.5,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: accent,
-                                          borderRadius:
-                                              BorderRadius.circular(99),
-                                        ),
-                                        child: Text(
-                                          'Lv.${st.level}',
-                                          style: const TextStyle(
-                                            color: Color(0xFF111111),
-                                            fontSize: 9.8,
-                                            fontWeight: FontWeight.w900,
+                                      const SizedBox(height: 3),
+                                      SizedBox(
+                                        width: 76,
+                                        height: 3.8,
+                                        child: ClipRRect(
+                                          borderRadius: BorderRadius.circular(99),
+                                          child: LinearProgressIndicator(
+                                            value: st.expProgress,
+                                            backgroundColor: Colors.white12,
+                                            valueColor:
+                                                AlwaysStoppedAnimation<Color>(
+                                              accent,
+                                            ),
                                           ),
                                         ),
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 3),
-                                  SizedBox(
-                                    width: 82,
-                                    height: 4,
-                                    child: ClipRRect(
-                                      borderRadius: BorderRadius.circular(99),
-                                      child: LinearProgressIndicator(
-                                        value: st.expProgress,
-                                        backgroundColor: Colors.white12,
-                                        valueColor:
-                                            AlwaysStoppedAnimation<Color>(
-                                          accent,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                                ),
                               ),
                             ),
                           ),
@@ -881,8 +878,8 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                         const SizedBox(width: 6),
                         PouCircle3DBtn(
                           icon: Icons.settings_rounded,
-                          size: 42,
-                          iconSize: 19,
+                          size: 40,
+                          iconSize: 18,
                           color: const Color(0xFF28324B),
                           tooltip: 'Pengaturan Pet',
                           onTap: () => _openPetSettingsSheet(theme),
@@ -1020,29 +1017,56 @@ class _PetRoomScreenState extends State<PetRoomScreen>
 
                   // --- CENTER INTERACTIVE PET STAGE ---
                   Expanded(
-                    flex: isShopRoom ? 3 : 6,
+                    flex: isShopRoom ? 4 : 6,
                     child: LayoutBuilder(
                       builder: (context, stageConstraints) {
                         final sw = stageConstraints.maxWidth;
                         final sh = stageConstraints.maxHeight;
                         final petSize = isShopRoom
-                            ? math.min(142.0, sh * 0.86).clamp(96.0, 146.0)
-                            : math.min(224.0, sh * 0.72).clamp(150.0, 224.0);
+                            ? math.min(148.0, sh * 0.84).clamp(96.0, 148.0)
+                            : math.min(220.0, sh * 0.72).clamp(146.0, 220.0);
 
                         return GestureDetector(
                           behavior: HitTestBehavior.translucent,
-                          onHorizontalDragEnd: (d) {
-                            // Swipe empty background gently to flip rooms!
-                            if (_draggingFood != null ||
-                                _activeBathTool != null ||
-                                _draggingBall ||
-                                isShopRoom) {
-                              return;
-                            }
-                            final vx = d.velocity.pixelsPerSecond.dx;
-                            if (vx < -480) _stepRoom(1);
-                            if (vx > 480) _stepRoom(-1);
-                          },
+                          onPanStart: (room == PetRoomType.bathroom &&
+                                  _armedBathTool != null)
+                              ? (d) => _updateBathToolDrag(
+                                    _armedBathTool!,
+                                    d.globalPosition,
+                                    Offset.zero,
+                                  )
+                              : null,
+                          onPanUpdate: (room == PetRoomType.bathroom &&
+                                  _armedBathTool != null)
+                              ? (d) => _updateBathToolDrag(
+                                    _armedBathTool!,
+                                    d.globalPosition,
+                                    d.delta,
+                                  )
+                              : null,
+                          onPanEnd: (room == PetRoomType.bathroom &&
+                                  _armedBathTool != null)
+                              ? (_) => _endBathToolDrag()
+                              : null,
+                          onPanCancel: (room == PetRoomType.bathroom &&
+                                  _armedBathTool != null)
+                              ? _endBathToolDrag
+                              : null,
+                          onHorizontalDragEnd: (room == PetRoomType.bathroom &&
+                                  _armedBathTool != null)
+                              ? null
+                              : (d) {
+                                  // Swipe empty background gently to flip rooms!
+                                  if (_draggingFood != null ||
+                                      _activeBathTool != null ||
+                                      _draggingBall ||
+                                      isShopRoom) {
+                                    return;
+                                  }
+                                  final vx = d.velocity.pixelsPerSecond.dx;
+                                  if (vx < -480) _stepRoom(1);
+                                  if (vx > 480) _stepRoom(-1);
+                                },
                           child: Stack(
                             key: _stageKey,
                             clipBehavior: Clip.hardEdge,
@@ -1288,23 +1312,80 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                                 ),
                               ),
 
-                              // Comic Speech Bubble with real pointer tail above Pet!
-                              if (bubble != null && bubble.isNotEmpty)
+                              // Subtle glowing mouth drop-zone halo while dragging food in Kitchen
+                              if (room == PetRoomType.kitchen &&
+                                  _draggingFood != null)
+                                Positioned(
+                                  left: sw * 0.5 - 48,
+                                  top: sh * 0.60 - 48,
+                                  child: IgnorePointer(
+                                    child: AnimatedContainer(
+                                      duration: const Duration(milliseconds: 120),
+                                      width: 96,
+                                      height: 96,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: const Color(0xFFFACC15)
+                                            .withOpacity(0.10 + _mouthOpen * 0.16),
+                                        border: Border.all(
+                                          color: const Color(0xFFFEF08A)
+                                              .withOpacity(0.45 + _mouthOpen * 0.50),
+                                          width: 2.2,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+
+                              // Comic Speech Bubble (compact non-blocking in Shop so hats stay visible!)
+                              if (bubble != null &&
+                                  bubble.isNotEmpty &&
+                                  (!isShopRoom || pet.bubbleMessage != null))
                                 Positioned(
                                   top: room == PetRoomType.bedroom
                                       ? 68
-                                      : (isShopRoom ? 2 : 10),
-                                  left: 22,
-                                  right: 22,
+                                      : (isShopRoom ? 2 : 8),
+                                  left: 20,
+                                  right: 20,
                                   child: IgnorePointer(
                                     child: Center(
                                       child: AnimatedSwitcher(
                                         duration:
                                             const Duration(milliseconds: 180),
-                                        child: PouSpeechBubble(
-                                          key: ValueKey<String>(bubble),
-                                          text: bubble,
-                                        ),
+                                        child: isShopRoom
+                                            ? Container(
+                                                key: ValueKey<String>(bubble),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 11,
+                                                  vertical: 4,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.black
+                                                      .withOpacity(0.72),
+                                                  borderRadius:
+                                                      BorderRadius.circular(99),
+                                                  border: Border.all(
+                                                    color: const Color(0xFFFACC15)
+                                                        .withOpacity(0.75),
+                                                    width: 1.2,
+                                                  ),
+                                                ),
+                                                child: Text(
+                                                  bubble,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 10.6,
+                                                    fontWeight: FontWeight.w800,
+                                                  ),
+                                                ),
+                                              )
+                                            : PouSpeechBubble(
+                                                key: ValueKey<String>(bubble),
+                                                text: bubble,
+                                              ),
                                       ),
                                     ),
                                   ),
@@ -1472,6 +1553,7 @@ class _PetRoomScreenState extends State<PetRoomScreen>
               ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -1648,7 +1730,7 @@ class _PetRoomScreenState extends State<PetRoomScreen>
           ),
           const SizedBox(height: 8),
           SizedBox(
-            height: 86,
+            height: 94,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               physics: const BouncingScrollPhysics(),
@@ -1665,6 +1747,12 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                     if (!hasStock) {
                       if (pet.buyFood(item)) {
                         _spawnCoins(count: 4, label: '+1 ${item.label.split(' ').first}');
+                      } else {
+                        HapticFeedback.vibrate();
+                        _spawnPopupText(
+                          'Kurang ${item.costNotes - st.notes} ♪',
+                          const Color(0xFFFF6B6B),
+                        );
                       }
                     } else {
                       _feedFoodWithJuice(item);
@@ -1848,7 +1936,10 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                   onPanCancel: _endBathToolDrag,
                   onTap: () {
                     HapticFeedback.lightImpact();
-                    pet.scrubWithSoap(0.26);
+                    setState(() {
+                      _armedBathTool = _armedBathTool == 'soap' ? null : 'soap';
+                    });
+                    pet.scrubWithSoap(0.24);
                     _triggerBounce(0.65);
                     _spawnSoapBubbles(_petStageCenter(), count: 7);
                   },
@@ -1857,7 +1948,12 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                     decoration: BoxDecoration(
                       color: const Color(0xFF9D174D),
                       borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: const Color(0xFF141824), width: 2),
+                      border: Border.all(
+                        color: _armedBathTool == 'soap'
+                            ? const Color(0xFFFEF08A)
+                            : const Color(0xFF141824),
+                        width: _armedBathTool == 'soap' ? 2.5 : 2.0,
+                      ),
                     ),
                     child: Container(
                       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
@@ -1865,37 +1961,47 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
-                          colors: _activeBathTool == 'soap'
+                          colors: (_activeBathTool == 'soap' || _armedBathTool == 'soap')
                               ? const [Color(0xFFFBCFE8), Color(0xFFEC4899)]
                               : const [Color(0xFFF472B6), Color(0xFFDB2777)],
                         ),
                         borderRadius: BorderRadius.circular(16),
                       ),
-                      child: const Row(
+                      child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          PetSoapWidget(size: 38),
-                          SizedBox(width: 8),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Sabun Busa',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12.8,
-                                  fontWeight: FontWeight.w900,
+                          const PetSoapWidget(size: 38),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Sabun Busa',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12.4,
+                                    fontWeight: FontWeight.w900,
+                                  ),
                                 ),
-                              ),
-                              Text(
-                                'Seret / tap gosok',
-                                style: TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 9.8,
-                                  fontWeight: FontWeight.w700,
+                                Text(
+                                  _armedBathTool == 'soap'
+                                      ? 'Aktif • Gosok pet!'
+                                      : 'Tap / seret gosok',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: _armedBathTool == 'soap'
+                                        ? const Color(0xFFFEF08A)
+                                        : Colors.white70,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ],
                       ),
@@ -1915,9 +2021,14 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                   onPanCancel: _endBathToolDrag,
                   onTap: () {
                     HapticFeedback.lightImpact();
+                    setState(() {
+                      _armedBathTool =
+                          _armedBathTool == 'shower' ? null : 'shower';
+                    });
                     _spawnWaterSplashes(_petStageCenter() + const Offset(0, -18));
                     final done = pet.rinseWithShower(0.36);
                     if (done) {
+                      setState(() => _armedBathTool = null);
                       _triggerSparkles();
                       _triggerBounce(1.1);
                       _spawnStars(count: 14);
@@ -1930,10 +2041,10 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                       color: const Color(0xFF0369A1),
                       borderRadius: BorderRadius.circular(18),
                       border: Border.all(
-                        color: needRinse
+                        color: (_armedBathTool == 'shower' || needRinse)
                             ? const Color(0xFFFEF08A)
                             : const Color(0xFF141824),
-                        width: needRinse ? 2.4 : 2.0,
+                        width: (_armedBathTool == 'shower' || needRinse) ? 2.5 : 2.0,
                       ),
                     ),
                     child: Container(
@@ -1942,37 +2053,48 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
-                          colors: _activeBathTool == 'shower'
+                          colors: (_activeBathTool == 'shower' ||
+                                  _armedBathTool == 'shower')
                               ? const [Color(0xFFBAE6FD), Color(0xFF0284C7)]
                               : const [Color(0xFF38BDF8), Color(0xFF0284C7)],
                         ),
                         borderRadius: BorderRadius.circular(16),
                       ),
-                      child: const Row(
+                      child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          PetShowerHeadWidget(size: 38),
-                          SizedBox(width: 8),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Shower Air',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12.8,
-                                  fontWeight: FontWeight.w900,
+                          const PetShowerHeadWidget(size: 38),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Shower Air',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12.4,
+                                    fontWeight: FontWeight.w900,
+                                  ),
                                 ),
-                              ),
-                              Text(
-                                'Tahan di atas',
-                                style: TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 9.8,
-                                  fontWeight: FontWeight.w700,
+                                Text(
+                                  _armedBathTool == 'shower'
+                                      ? 'Aktif • Siram pet!'
+                                      : 'Tap / seret bilas',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: _armedBathTool == 'shower'
+                                        ? const Color(0xFFFEF08A)
+                                        : Colors.white70,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ],
                       ),
@@ -2307,7 +2429,7 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                     crossAxisCount: 3,
                     mainAxisSpacing: 8,
                     crossAxisSpacing: 8,
-                    childAspectRatio: 0.80,
+                    mainAxisExtent: 118,
                   ),
                   itemBuilder: (_, i) {
                     final item = PetFoodItem.catalog[i];
@@ -2323,6 +2445,12 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                           _spawnCoins(
                             count: 5,
                             label: '+$_buyQty ${item.label.split(' ').first}!',
+                          );
+                        } else {
+                          HapticFeedback.vibrate();
+                          _spawnPopupText(
+                            'Kurang ${totalCost - st.notes} ♪',
+                            const Color(0xFFFF6B6B),
                           );
                         }
                       },
@@ -2451,6 +2579,12 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                           _triggerBounce(1.1);
                           _spawnStars(count: 14, color: po.color);
                           _spawnPopupText('${po.label} ✨', po.color);
+                        } else {
+                          HapticFeedback.vibrate();
+                          _spawnPopupText(
+                            'Kurang ${po.costNotes - st.notes} ♪',
+                            const Color(0xFFFF6B6B),
+                          );
                         }
                       },
                       child: Container(
@@ -2554,7 +2688,7 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                         crossAxisCount: 3,
                         mainAxisSpacing: 7,
                         crossAxisSpacing: 7,
-                        childAspectRatio: 0.90,
+                        mainAxisExtent: 102,
                       ),
                       itemBuilder: (_, i) {
                         final o = PetOutfit.values[i];
@@ -2594,7 +2728,7 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                         crossAxisCount: 3,
                         mainAxisSpacing: 7,
                         crossAxisSpacing: 7,
-                        childAspectRatio: 0.92,
+                        mainAxisExtent: 100,
                       ),
                       itemBuilder: (_, i) {
                         final a = PetAccessory.values[i];
@@ -2646,7 +2780,7 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                         crossAxisCount: 3,
                         mainAxisSpacing: 7,
                         crossAxisSpacing: 7,
-                        childAspectRatio: 0.88,
+                        mainAxisExtent: 106,
                       ),
                       itemBuilder: (_, i) {
                         final w = PetWallpaper.values[i];
@@ -2690,7 +2824,7 @@ class _PetRoomScreenState extends State<PetRoomScreen>
                         crossAxisCount: 2,
                         mainAxisSpacing: 8,
                         crossAxisSpacing: 8,
-                        childAspectRatio: 1.95,
+                        mainAxisExtent: 72,
                       ),
                       itemBuilder: (_, i) {
                         final sp = PetSpecies.values[i];

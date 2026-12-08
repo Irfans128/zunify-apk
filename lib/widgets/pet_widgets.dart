@@ -267,36 +267,45 @@ class HomePetCard extends StatelessWidget {
                     const SizedBox(height: 8),
                     Row(
                       children: [
-                        _MiniPouChip(
-                          emoji: '🍔',
-                          pct: st.hunger.round(),
-                          theme: theme,
-                          onTap: () => showPetStudioSheet(
-                            context,
-                            initialRoom: PetRoomType.kitchen,
+                        Flexible(
+                          child: _MiniPouChip(
+                            icon: Icons.lunch_dining_rounded,
+                            iconColor: const Color(0xFFF59E0B),
+                            pct: st.hunger.round(),
+                            theme: theme,
+                            onTap: () => showPetStudioSheet(
+                              context,
+                              initialRoom: PetRoomType.kitchen,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 5),
-                        _MiniPouChip(
-                          emoji: '🧼',
-                          pct: st.cleanliness.round(),
-                          theme: theme,
-                          onTap: () => showPetStudioSheet(
-                            context,
-                            initialRoom: PetRoomType.bathroom,
+                        Flexible(
+                          child: _MiniPouChip(
+                            icon: Icons.water_drop_rounded,
+                            iconColor: const Color(0xFF38BDF8),
+                            pct: st.cleanliness.round(),
+                            theme: theme,
+                            onTap: () => showPetStudioSheet(
+                              context,
+                              initialRoom: PetRoomType.bathroom,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 5),
-                        _MiniPouChip(
-                          emoji: '⚡',
-                          pct: st.energy.round(),
-                          theme: theme,
-                          onTap: () => showPetStudioSheet(
-                            context,
-                            initialRoom: PetRoomType.bedroom,
+                        Flexible(
+                          child: _MiniPouChip(
+                            icon: Icons.bolt_rounded,
+                            iconColor: const Color(0xFFEAB308),
+                            pct: st.energy.round(),
+                            theme: theme,
+                            onTap: () => showPetStudioSheet(
+                              context,
+                              initialRoom: PetRoomType.bedroom,
+                            ),
                           ),
                         ),
-                        const Spacer(),
+                        const SizedBox(width: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 9,
@@ -318,7 +327,7 @@ class HomePetCard extends StatelessWidget {
                               color: isBrutal
                                   ? const Color(0xFF111111)
                                   : theme.accentText,
-                              fontSize: 10.2,
+                              fontSize: 10.0,
                               fontWeight: FontWeight.w900,
                             ),
                           ),
@@ -337,13 +346,15 @@ class HomePetCard extends StatelessWidget {
 }
 
 class _MiniPouChip extends StatelessWidget {
-  final String emoji;
+  final IconData icon;
+  final Color iconColor;
   final int pct;
   final ThemeProvider theme;
   final VoidCallback onTap;
 
   const _MiniPouChip({
-    required this.emoji,
+    required this.icon,
+    required this.iconColor,
     required this.pct,
     required this.theme,
     required this.onTap,
@@ -359,7 +370,7 @@ class _MiniPouChip extends StatelessWidget {
         onTap();
       },
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 3.5),
         decoration: BoxDecoration(
           color: low
               ? const Color(0xFFEF4444).withOpacity(0.18)
@@ -372,12 +383,26 @@ class _MiniPouChip extends StatelessWidget {
             width: 0.7,
           ),
         ),
-        child: Text(
-          '$emoji$pct%',
-          style: TextStyle(
-            color: low ? const Color(0xFFEF4444) : theme.textSecondary,
-            fontSize: 9.4,
-            fontWeight: FontWeight.w800,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 11.5,
+                color: low ? const Color(0xFFEF4444) : iconColor,
+              ),
+              const SizedBox(width: 2.5),
+              Text(
+                '$pct%',
+                style: TextStyle(
+                  color: low ? const Color(0xFFEF4444) : theme.textSecondary,
+                  fontSize: 9.6,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
           ),
         ),
       ),

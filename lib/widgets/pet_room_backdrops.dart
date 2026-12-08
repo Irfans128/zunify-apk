@@ -34,7 +34,13 @@ class PetRoomBackdropPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
-    final floorY = room == PetRoomType.shopLab ? h * 0.43 : h * 0.62;
+    final floorY = switch (room) {
+      PetRoomType.kitchen => h * 0.60,
+      PetRoomType.bathroom => h * 0.61,
+      PetRoomType.bedroom => h * 0.64,
+      PetRoomType.gameRoom => h * 0.56,
+      PetRoomType.shopLab => h * 0.42,
+    };
     final isNight = isLampOff || wallpaper == PetWallpaper.starryNight;
 
     _paintWallBase(canvas, w, floorY);

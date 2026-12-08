@@ -62,8 +62,10 @@ class _ArcadeStartOverlay extends StatelessWidget {
     return Container(
       color: const Color(0xFF070A14).withOpacity(0.66),
       alignment: Alignment.center,
-      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 20),
-      child: Container(
+      padding: const EdgeInsets.fromLTRB(22, 62, 22, 20),
+      child: SingleChildScrollView(
+        physics: const BouncingScrollPhysics(),
+        child: Container(
         constraints: const BoxConstraints(maxWidth: 350),
         padding: const EdgeInsets.only(bottom: 5),
         decoration: BoxDecoration(
@@ -228,6 +230,7 @@ class _ArcadeStartOverlay extends StatelessWidget {
           ),
         ),
       ),
+      ),
     );
   }
 }
@@ -341,7 +344,9 @@ class _MiniGameResultCard extends StatelessWidget {
       color: Colors.black.withOpacity(0.68),
       alignment: Alignment.center,
       padding: const EdgeInsets.all(24),
-      child: Container(
+      child: SingleChildScrollView(
+        physics: const BouncingScrollPhysics(),
+        child: Container(
         constraints: const BoxConstraints(maxWidth: 340),
         padding: const EdgeInsets.only(bottom: 5),
         decoration: BoxDecoration(
@@ -488,6 +493,7 @@ class _MiniGameResultCard extends StatelessWidget {
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -2351,7 +2357,9 @@ class _MemoryBeatGameScreenState extends State<MemoryBeatGameScreen>
     final look = _litPad != null ? _pads[_litPad!].look : Offset.zero;
     final speedMult = (1.0 + _roundsCleared * 0.08).clamp(1.0, 2.2);
 
-    return Scaffold(
+    return PopScope(
+      canPop: true,
+      child: Scaffold(
       backgroundColor: const Color(0xFF0A0B18),
       body: Stack(
         children: [
@@ -2489,24 +2497,32 @@ class _MemoryBeatGameScreenState extends State<MemoryBeatGameScreen>
                     ),
                   ),
 
-                const Spacer(),
+                const SizedBox(height: 10),
 
-                // 3D Glossy Beveled DJ Arcade Drum Pads!
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(22, 0, 22, 26),
-                  child: Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF0E1324).withOpacity(0.86),
-                      borderRadius: BorderRadius.circular(32),
-                      border: Border.all(color: Colors.white12, width: 2),
-                      boxShadow: const [
-                        BoxShadow(color: Colors.black54, blurRadius: 20, offset: Offset(0, 8)),
-                      ],
-                    ),
-                    child: AspectRatio(
-                      aspectRatio: 1.0,
-                      child: GridView.builder(
+                // 3D Glossy Beveled DJ Arcade Drum Pads (auto-scales on compact screens!)
+                Expanded(
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(22, 4, 22, 20),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 350),
+                        child: AspectRatio(
+                          aspectRatio: 1.0,
+                          child: Container(
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF0E1324).withOpacity(0.86),
+                              borderRadius: BorderRadius.circular(32),
+                              border: Border.all(color: Colors.white12, width: 2),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Colors.black54,
+                                  blurRadius: 20,
+                                  offset: Offset(0, 8),
+                                ),
+                              ],
+                            ),
+                            child: GridView.builder(
                         physics: const NeverScrollableScrollPhysics(),
                         itemCount: 4,
                         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
@@ -2603,6 +2619,9 @@ class _MemoryBeatGameScreenState extends State<MemoryBeatGameScreen>
                           );
                         },
                       ),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -2683,6 +2702,7 @@ class _MemoryBeatGameScreenState extends State<MemoryBeatGameScreen>
             ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -2896,8 +2916,8 @@ class _BubblePopGameScreenState extends State<BubblePopGameScreen>
     });
   }
 
-  void _popBubble(int index, double screenX, double screenY) {
-    final b = _bubbles.removeAt(index);
+  void _popBubbleTarget(_BubbleTarget b, double screenX, double screenY) {
+    if (!_bubbles.remove(b)) return;
     _petLook = Offset(
       ((screenX / _arenaSize.width - 0.5) * 2.2).clamp(-1.0, 1.0),
       ((screenY / _arenaSize.height - 0.85) * 1.8).clamp(-1.0, 0.4),
@@ -3154,11 +3174,10 @@ class _BubblePopGameScreenState extends State<BubblePopGameScreen>
                         ),
                       ),
 
-                      // Rising glossy iridescent clickable bubbles!
-                      for (int i = 0; i < _bubbles.length; i++)
+                      // Rising glossy iridescent clickable bubbles (object-safe for rapid multi-tap!)
+                      for (final b in List<_BubbleTarget>.of(_bubbles))
                         Builder(
                           builder: (_) {
-                            final b = _bubbles[i];
                             final sway = math.sin(_elapsed * 2.5 + b.swayOffset) * 18;
                             final bx = (b.x * w + sway).clamp(b.radius + 6, w - b.radius - 6);
                             final by = b.y * h;
@@ -3168,8 +3187,8 @@ class _BubblePopGameScreenState extends State<BubblePopGameScreen>
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
                                 onTapDown: (_) {
-                                  if (_started && !_paused && !_finished && i < _bubbles.length) {
-                                    _popBubble(i, bx, by);
+                                  if (_started && !_paused && !_finished) {
+                                    _popBubbleTarget(b, bx, by);
                                   }
                                 },
                                 child: SizedBox(
