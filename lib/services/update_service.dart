@@ -19,6 +19,7 @@ class UpdateInfo {
   final String? zunifyGUrl;
   final String? zunifyGName;
   final int zunifyGSizeBytes;
+  final bool isStandaloneVariant;
 
   const UpdateInfo({
     required this.version,
@@ -31,6 +32,7 @@ class UpdateInfo {
     this.zunifyGUrl,
     this.zunifyGName,
     this.zunifyGSizeBytes = 0,
+    this.isStandaloneVariant = false,
   });
 
   String get sizeLabel {
@@ -45,15 +47,27 @@ class UpdateInfo {
     return '${(zunifyGSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
-  UpdateInfo asZunifyGDownload() => UpdateInfo(
-        version: 'ZunifyG-$version',
-        changelog: changelog,
-        apkUrl: zunifyGUrl ?? apkUrl,
-        apkName: zunifyGName ?? 'ZunifyG-v1.0.0-Lite-arm64-by-Fannz.apk',
-        apkSizeBytes: zunifyGSizeBytes,
-        releasePageUrl: releasePageUrl,
-        publishedAt: publishedAt,
-      );
+  UpdateInfo asZunifyGDownload() {
+    final fileName = zunifyGName ?? 'ZunifyG-v1.0.0-Native-by-Fannz.apk';
+    final verMatch = RegExp(r'v(\d+\.\d+\.\d+)').firstMatch(fileName);
+    final zgVersion = verMatch?.group(1) ?? '1.0.0';
+    return UpdateInfo(
+      version: zgVersion,
+      changelog: const [
+        '- Aplikasi terpisah fokus performa ringan (~2,9 MB), dibangun native Kotlin dan Media3 ExoPlayer.',
+        '- Mode Game Mix anti-pause agar musik tetap jalan saat main game.',
+        '- Pilihan kualitas audio (Rendah, Standar, Tinggi) dan putar otomatis (radio).',
+        '- Dukungan simpan lagu offline dan playlist lokal dengan pemakaian RAM rendah.',
+        '- Tanpa Music Pet, Studio Tema, atau FLAC agar tetap ringan di HP spek rendah.',
+      ].join('\n'),
+      apkUrl: zunifyGUrl ?? apkUrl,
+      apkName: fileName,
+      apkSizeBytes: zunifyGSizeBytes,
+      releasePageUrl: releasePageUrl,
+      publishedAt: publishedAt,
+      isStandaloneVariant: true,
+    );
+  }
 }
 
 /// Serverless in-app updater & system status-bar notification service
@@ -300,7 +314,8 @@ class UpdateService {
     void Function(double progress)? onProgress,
   }) async {
     final dir = await getTemporaryDirectory();
-    final file = File('${dir.path}/zunify-update-${info.version}.apk');
+    final prefix = info.isStandaloneVariant ? 'zunifyg' : 'zunify-update';
+    final file = File('${dir.path}/$prefix-${info.version}.apk');
     if (await file.exists() &&
         info.apkSizeBytes > 0 &&
         await file.length() == info.apkSizeBytes) {

@@ -150,13 +150,24 @@ jobs:
           - Lirik sinkron lebih rapi dengan romaji dan terjemahan Bahasa Indonesia.
           - A-B Loop, bookmark detik, unduh satu playlist sekaligus, dan tampilan Share Card baru.
           - Menu Pengaturan dan ruang Pet dirapikan, ditambah perbaikan bug navigasi dan pemutaran.
-          - Tersedia juga ZunifyG v1.0.0 versi ringan (APK terpisah, sekitar 3 MB).
+          - Tersedia juga ZunifyG v1.0.0 (APK terpisah sekitar 2,9 MB, fokus performa ringan & gaming tanpa Music Pet/FLAC).
           - Khusus hari ini: selamat ulang tahun, Zidny.
           EOF
-          gh release delete "v3.0.0" --yes || true
-          gh release create "v3.0.0" \
-            dist/*.apk \
-            --draft \
-            --target "${{ github.sha }}" \
-            --title "Zunify v3.0.0" \
-            --notes-file /tmp/release_notes_v3.md
+          IS_DRAFT=$(gh release view "v3.0.0" --json isDraft -q .isDraft 2>/dev/null || echo "missing")
+          if [ "$IS_DRAFT" = "false" ]; then
+            git tag -f "v3.0.0" "${{ github.sha }}"
+            git push origin "v3.0.0" --force
+            gh release upload "v3.0.0" dist/*.apk --clobber
+            gh release edit "v3.0.0" \
+              --title "Zunify v3.0.0" \
+              --notes-file /tmp/release_notes_v3.md \
+              --latest
+          else
+            gh release delete "v3.0.0" --yes || true
+            gh release create "v3.0.0" \
+              dist/*.apk \
+              --draft \
+              --target "${{ github.sha }}" \
+              --title "Zunify v3.0.0" \
+              --notes-file /tmp/release_notes_v3.md
+          fi

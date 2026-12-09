@@ -41,7 +41,11 @@ jobs:
           flutter create --org com.fannz --project-name zunify --platforms=android .
           cp /tmp/zunify_android_backup/app/build.gradle android/app/build.gradle
           cp /tmp/zunify_android_backup/app/proguard-rules.pro android/app/proguard-rules.pro
-          cp /tmp/zunify_android_backup/app/zunify-release.p12 android/app/zunify-release.p12
+          if [ -n "${{ secrets.ZUNIFY_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ZUNIFY_KEYSTORE_BASE64 }}" | base64 -d > android/app/zunify-release.p12
+          elif [ -f /tmp/zunify_android_backup/app/zunify-release.p12 ]; then
+            cp /tmp/zunify_android_backup/app/zunify-release.p12 android/app/zunify-release.p12
+          fi
           cp /tmp/zunify_android_backup/app/google-services.json android/app/google-services.json
           cp /tmp/zunify_android_backup/app/src/main/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           mkdir -p android/app/src/main/kotlin/com/fannz/zunify
@@ -71,35 +75,41 @@ jobs:
           flutter analyze lib/ --no-fatal-infos --no-fatal-warnings
 
       - name: Build Lightweight Split-ABI & Universal Release APK
+        env:
+          ZUNIFY_STORE_PASSWORD: ${{ secrets.ZUNIFY_STORE_PASSWORD }}
+          ZUNIFY_KEY_ALIAS: ${{ secrets.ZUNIFY_KEY_ALIAS }}
+          ZUNIFY_KEY_PASSWORD: ${{ secrets.ZUNIFY_KEY_PASSWORD }}
         run: |
           flutter build apk --release --split-per-abi
           flutter build apk --release
 
       - name: Package Lightweight & Universal APKs
         run: |
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk Zunify-v2.0.2-Lite-arm64-by-Fannz.apk
-          cp build/app/outputs/flutter-apk/app-release.apk Zunify-v2.0.2-Universal-by-Fannz.apk
+          APP_VER=$(grep "kAppVersion =" lib/app_version.dart | cut -d"'" -f2)
+          echo "APP_VER=$APP_VER" >> "$GITHUB_ENV"
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist/Zunify-v${APP_VER}-Lite-arm64-by-Fannz.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/Zunify-v${APP_VER}-Universal-by-Fannz.apk"
 
       - name: Upload Zunify APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Zunify-v2.0.2-Standalone-APK
-          path: |
-            Zunify-v2.0.2-Lite-arm64-by-Fannz.apk
-            Zunify-v2.0.2-Universal-by-Fannz.apk
+          name: Zunify-v${{ env.APP_VER }}-Standalone-APK
+          path: dist/*.apk
 
       - name: Publish GitHub Release for In-App Auto Updater
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          APP_VER=$(grep "kAppVersion =" lib/app_version.dart | cut -d"'" -f2)
           TAG="v${APP_VER}"
-          NOTES="update notifikasi"
-          gh release delete "$TAG" --yes || true
-          git tag -f "$TAG"
+          git tag -f "$TAG" "${{ github.sha }}"
           git push origin "$TAG" --force
-          gh release create "$TAG" \
-            Zunify-v2.0.2-Lite-arm64-by-Fannz.apk \
-            Zunify-v2.0.2-Universal-by-Fannz.apk \
-            --title "Zunify $TAG" \
-            --notes "$(echo -e "$NOTES")"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.apk --clobber
+            gh release edit "$TAG" --draft=false --title "Zunify $TAG" --latest
+          else
+            gh release create "$TAG" dist/*.apk \
+              --title "Zunify $TAG" \
+              --notes "Pembaruan Zunify $TAG." \
+              --latest
+          fi
