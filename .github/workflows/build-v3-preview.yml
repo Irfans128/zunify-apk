@@ -142,10 +142,21 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          NOTES="- Audio Lossless FLAC Hi-Fi (Monochrome/HiFi multi-server + auto-fallback YT Music Tinggi)\n- Terjemahan lirik anti-gagal 4-server + 7 sumber lirik (BetterLyrics, LyricsPlus, SimpMusic, LRCLIB, LRC.red, NetEase, YT Music)\n- Tema Baru: Classic iPod (Click Wheel & layar lirik putih minimalis), Studio Tema, Liquid Glass micro-grain optik & Neo-Brutalism\n- Transisi Hero sampul halus ala Apple Music dari Mini-Player ke Now Playing\n- Crossfade S-Curve, Grid Playlist 2 kolom, Unduh 1 Playlist sekaligus & Share Card Minimalist/Polaroid\n- Rilis perdana ZunifyG Native Kotlin + Media3 (Ultra-Ringan ~3-4 MB APK, Mode Game Mix Audio anti-pause & Volume Independen)\n- Spesial Ulang Tahun Zidny 🎉"
+          cat << 'EOF' > /tmp/release_notes_v3.md
+          - Music Pet baru dengan 5 ruangan (Mochi, Boba, Yuki, Pipo): kasih makan, mandi, tidur, ganti kostum dan wallpaper, plus 4 mini game (Food Drop, Sky Jump, Memory Beat, Bubble Pop).
+          - Pilihan tema: Classic iPod, Studio Tema, Liquid Glass, Neo-Brutalism, dan mode gelap OLED.
+          - Pencarian YT Music memprioritaskan lagu resmi (bukan cover/reupload), perbaikan nama artis kolaborasi, pemulihan lagu terbatas agar tetap muncul dan bisa diputar, serta cari lagu lewat lirik.
+          - Streaming dan unduh FLAC Lossless, kualitas otomatis (Opus+), equalizer 5-band, bass boost, seimbang L/R, lewati jeda hening, dan pindah output audio lebih cepat.
+          - Lirik sinkron lebih rapi dengan romaji dan terjemahan Bahasa Indonesia.
+          - A-B Loop, bookmark detik, unduh satu playlist sekaligus, dan tampilan Share Card baru.
+          - Menu Pengaturan dan ruang Pet dirapikan, ditambah perbaikan bug navigasi dan pemutaran.
+          - Tersedia juga ZunifyG v1.0.0 versi ringan (APK terpisah, sekitar 3 MB).
+          - Khusus hari ini: selamat ulang tahun, Zidny.
+          EOF
           gh release delete "v3.0.0" --yes || true
           gh release create "v3.0.0" \
             dist/*.apk \
             --draft \
-            --title "Zunify v3.0.0 & ZunifyG v1.0.0" \
-            --notes "$(echo -e "$NOTES")"
+            --target "${{ github.sha }}" \
+            --title "Zunify v3.0.0" \
+            --notes-file /tmp/release_notes_v3.md

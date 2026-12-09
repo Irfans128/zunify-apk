@@ -126,6 +126,8 @@ class _UpdateSheetState extends State<UpdateSheet> {
     final theme = context.watch<ThemeProvider>();
     final accent = theme.accentColor;
     final isBrutal = theme.isNeoBrutalism;
+    final onAccent =
+        accent.computeLuminance() > 0.45 ? const Color(0xFF111111) : Colors.white;
     final info = widget.info;
     final lines = _changelogLines();
 
@@ -163,38 +165,45 @@ class _UpdateSheetState extends State<UpdateSheet> {
                         ? Border.all(color: theme.brutalBorderColor, width: 2.0)
                         : null,
                   ),
-                  child: Icon(
-                    Icons.system_update_rounded,
-                    color: isBrutal ? const Color(0xFF111111) : accent,
-                    size: 26,
+                    child: Icon(
+                      Icons.system_update_rounded,
+                      color: isBrutal ? onAccent : accent,
+                      size: 24,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Update Tersedia',
-                        style: TextStyle(
-                          color: theme.textPrimary,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w900,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Update Tersedia',
+                          style: TextStyle(
+                            color: theme.textPrimary,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'v$kAppVersion  →  v${info.version}'
-                        '${info.sizeLabel.isNotEmpty ? '  •  ${info.sizeLabel}' : ''}',
-                        style: TextStyle(
-                          color: theme.accentText,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w800,
+                        const SizedBox(height: 2),
+                        Text(
+                          'v$kAppVersion → v${info.version}'
+                          '${info.sizeLabel.isNotEmpty ? ' · ${info.sizeLabel}' : ''}',
+                          style: TextStyle(
+                            color: theme.textSecondary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
+                  if (!_downloading)
+                    IosGlassIconButton(
+                      icon: Icons.close_rounded,
+                      size: 32,
+                      iconSize: 17,
+                      onTap: () => Navigator.pop(context),
+                    ),
               ],
             ),
             const SizedBox(height: 16),
@@ -290,7 +299,7 @@ class _UpdateSheetState extends State<UpdateSheet> {
               child: ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: accent,
-                  foregroundColor: const Color(0xFF111111),
+                  foregroundColor: onAccent,
                   elevation: 0,
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   side: isBrutal
@@ -336,10 +345,10 @@ class _UpdateSheetState extends State<UpdateSheet> {
                       : () => _startDownloadTarget(info.asZunifyGDownload()),
                   icon: const Icon(Icons.bolt_rounded, size: 19),
                   label: Text(
-                    'Download ZunifyG (HP Kentang / Gaming${info.zunifyGSizeLabel.isNotEmpty ? ' • ${info.zunifyGSizeLabel}' : ''})',
+                    'Unduh ZunifyG (Versi Ringan${info.zunifyGSizeLabel.isNotEmpty ? ' · ${info.zunifyGSizeLabel}' : ''})',
                     style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 12.8,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12.6,
                     ),
                   ),
                 ),

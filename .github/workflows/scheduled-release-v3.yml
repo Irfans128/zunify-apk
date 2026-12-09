@@ -66,9 +66,9 @@ jobs:
                   message: {
                     topic: "zunify_all",
                     notification: {
-                      title: "🎉 Selamat Ulang Tahun, Zidny! + Zunify v3.0.0",
-                      body: "Happy Birthday Zidny dari Fannz! Update Zunify v3.0.0 (Tema Classic iPod, Spotify Resume & ZunifyG) sudah rilis!",
-                      image: "https://raw.githubusercontent.com/Irfans128/zunify-apk/main/assets/images/zidny_notif_banner.jpg"
+                      title: "Selamat Ulang Tahun, Zidny",
+                      body: "Happy birthday Zidny, dari Fannz. Sekalian info, update Zunify v3.0.0 (Music Pet, tema Classic iPod, pencarian lagu resmi, dan FLAC) sudah bisa diunduh di aplikasi.",
+                      image: "https://raw.githubusercontent.com/Irfans128/zunify-apk/v3.0.0/assets/images/zidny_notif_banner.jpg"
                     },
                     android: {
                       priority: "high",
