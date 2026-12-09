@@ -21,29 +21,52 @@ class RapotService {
   }
 
   Future<void> _initDatabase() async {
-    final dbPath = await getDatabasesPath();
-    final path = p.join(dbPath, 'zunify_rapot_stats.db');
+    try {
+      final dbPath = await getDatabasesPath();
+      final path = p.join(dbPath, 'zunify_rapot_stats.db');
 
-    _db = await openDatabase(
-      path,
-      version: 1,
-      onCreate: (db, version) async {
-        await db.execute('''
-          CREATE TABLE listening_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            videoId TEXT NOT NULL,
-            title TEXT NOT NULL,
-            artist TEXT NOT NULL,
-            thumbnailUrl TEXT NOT NULL,
-            highResArtUrl TEXT NOT NULL,
-            durationListenedSec INTEGER NOT NULL,
-            playedAtMs INTEGER NOT NULL,
-            hourOfDay INTEGER NOT NULL,
-            weekday INTEGER NOT NULL
-          )
-        ''');
-      },
-    );
+      _db = await openDatabase(
+        path,
+        version: 1,
+        onCreate: (db, version) async {
+          await db.execute('''
+            CREATE TABLE listening_logs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              videoId TEXT NOT NULL,
+              title TEXT NOT NULL,
+              artist TEXT NOT NULL,
+              thumbnailUrl TEXT NOT NULL,
+              highResArtUrl TEXT NOT NULL,
+              durationListenedSec INTEGER NOT NULL,
+              playedAtMs INTEGER NOT NULL,
+              hourOfDay INTEGER NOT NULL,
+              weekday INTEGER NOT NULL
+            )
+          ''');
+          await db.execute(
+            'CREATE INDEX IF NOT EXISTS idx_logs_played_at ON listening_logs(playedAtMs)',
+          );
+        },
+        onOpen: (db) async {
+          try {
+            await db.execute(
+              'CREATE INDEX IF NOT EXISTS idx_logs_played_at ON listening_logs(playedAtMs)',
+            );
+            // Prune logs older than 365 days so SQLite stays tiny & fast for years
+            final cutoffMs = DateTime.now()
+                .subtract(const Duration(days: 365))
+                .millisecondsSinceEpoch;
+            await db.delete(
+              'listening_logs',
+              where: 'playedAtMs < ?',
+              whereArgs: [cutoffMs],
+            );
+          } catch (_) {}
+        },
+      );
+    } catch (_) {
+      _db = null;
+    }
   }
 
   /// Configures local notifications and schedules weekly Sunday 18:00 WIB trigger

@@ -73,21 +73,23 @@ class _UpdateSheetState extends State<UpdateSheet> {
   String? _error;
   String? _downloadedPath;
 
-  Future<void> _startUpdate() async {
+  Future<void> _startDownloadTarget(UpdateInfo target) async {
     setState(() {
       _downloading = true;
       _error = null;
       _progress = 0;
     });
     try {
-      final path = _downloadedPath ??
-          await _service.downloadApk(
-            widget.info,
-            onProgress: (p) {
-              if (mounted) setState(() => _progress = p);
-            },
-          );
-      _downloadedPath = path;
+      final isMain = target.apkUrl == widget.info.apkUrl;
+      final path = (isMain && _downloadedPath != null)
+          ? _downloadedPath!
+          : await _service.downloadApk(
+              target,
+              onProgress: (p) {
+                if (mounted) setState(() => _progress = p);
+              },
+            );
+      if (isMain) _downloadedPath = path;
       if (!mounted) return;
       setState(() => _downloading = false);
       final ok = await _service.installApk(path);
@@ -106,6 +108,8 @@ class _UpdateSheetState extends State<UpdateSheet> {
     }
   }
 
+  Future<void> _startUpdate() => _startDownloadTarget(widget.info);
+
   List<String> _changelogLines() {
     final raw = widget.info.changelog;
     if (raw.isEmpty) return const ['Peningkatan performa & perbaikan bug.'];
@@ -120,9 +124,12 @@ class _UpdateSheetState extends State<UpdateSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = context.watch<ThemeProvider>();
-    final accent = theme.accentColor;
-    final isBrutal = theme.isNeoBrutalism;
     final info = widget.info;
+    final isStandalone = info.isStandaloneVariant;
+    final accent = isStandalone ? const Color(0xFF22C55E) : theme.accentColor;
+    final isBrutal = theme.isNeoBrutalism;
+    final onAccent =
+        accent.computeLuminance() > 0.45 ? const Color(0xFF111111) : Colors.white;
     final lines = _changelogLines();
 
     return ZunifySheetContainer(
@@ -159,43 +166,55 @@ class _UpdateSheetState extends State<UpdateSheet> {
                         ? Border.all(color: theme.brutalBorderColor, width: 2.0)
                         : null,
                   ),
-                  child: Icon(
-                    Icons.system_update_rounded,
-                    color: isBrutal ? const Color(0xFF111111) : accent,
-                    size: 26,
+                    child: Icon(
+                      isStandalone
+                          ? Icons.bolt_rounded
+                          : Icons.system_update_rounded,
+                      color: isBrutal ? onAccent : accent,
+                      size: 24,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Update Tersedia',
-                        style: TextStyle(
-                          color: theme.textPrimary,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w900,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isStandalone ? 'ZunifyG' : 'Update Tersedia',
+                          style: TextStyle(
+                            color: theme.textPrimary,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'v$kAppVersion  →  v${info.version}'
-                        '${info.sizeLabel.isNotEmpty ? '  •  ${info.sizeLabel}' : ''}',
-                        style: TextStyle(
-                          color: theme.accentText,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w800,
+                        const SizedBox(height: 2),
+                        Text(
+                          isStandalone
+                              ? 'v${info.version} · Aplikasi terpisah'
+                                  '${info.sizeLabel.isNotEmpty ? ' · ${info.sizeLabel}' : ''}'
+                              : 'v$kAppVersion → v${info.version}'
+                                  '${info.sizeLabel.isNotEmpty ? ' · ${info.sizeLabel}' : ''}',
+                          style: TextStyle(
+                            color: theme.textSecondary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
+                  if (!_downloading)
+                    IosGlassIconButton(
+                      icon: Icons.close_rounded,
+                      size: 32,
+                      iconSize: 17,
+                      onTap: () => Navigator.pop(context),
+                    ),
               ],
             ),
             const SizedBox(height: 16),
             Text(
-              'Yang baru',
+              isStandalone ? 'Ringkasan' : 'Yang baru',
               style: TextStyle(
                 color: theme.textSecondary,
                 fontSize: 12,
@@ -265,7 +284,7 @@ class _UpdateSheetState extends State<UpdateSheet> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Mengunduh update... ${(_progress * 100).toStringAsFixed(0)}%',
+                '${isStandalone ? 'Mengunduh ZunifyG' : 'Mengunduh update'}... ${(_progress * 100).toStringAsFixed(0)}%',
                 style: TextStyle(
                   color: theme.accentText,
                   fontSize: 12,
@@ -286,7 +305,7 @@ class _UpdateSheetState extends State<UpdateSheet> {
               child: ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: accent,
-                  foregroundColor: const Color(0xFF111111),
+                  foregroundColor: onAccent,
                   elevation: 0,
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   side: isBrutal
@@ -304,9 +323,13 @@ class _UpdateSheetState extends State<UpdateSheet> {
                   size: 20,
                 ),
                 label: Text(
-                  _downloadedPath != null
-                      ? 'Install Sekarang'
-                      : 'Update Sekarang',
+                  isStandalone
+                      ? (_downloadedPath != null
+                          ? 'Install ZunifyG'
+                          : 'Unduh ZunifyG')
+                      : (_downloadedPath != null
+                          ? 'Install Sekarang'
+                          : 'Update Sekarang'),
                   style: const TextStyle(
                     fontWeight: FontWeight.w800,
                     fontSize: 14.5,
@@ -314,6 +337,33 @@ class _UpdateSheetState extends State<UpdateSheet> {
                 ),
               ),
             ),
+            if (info.hasZunifyG) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF00E676),
+                    side: const BorderSide(color: Color(0xFF00E676), width: 1.4),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(isBrutal ? 11 : 14),
+                    ),
+                  ),
+                  onPressed: _downloading
+                      ? null
+                      : () => _startDownloadTarget(info.asZunifyGDownload()),
+                  icon: const Icon(Icons.bolt_rounded, size: 19),
+                  label: Text(
+                    'Unduh ZunifyG (Versi Ringan${info.zunifyGSizeLabel.isNotEmpty ? ' · ${info.zunifyGSizeLabel}' : ''})',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12.6,
+                    ),
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 6),
             Row(
               children: [
@@ -322,7 +372,7 @@ class _UpdateSheetState extends State<UpdateSheet> {
                     onPressed:
                         _downloading ? null : () => Navigator.pop(context),
                     child: Text(
-                      'Nanti',
+                      isStandalone ? 'Tutup' : 'Nanti',
                       style: TextStyle(
                         color: theme.textSecondary,
                         fontWeight: FontWeight.w700,
@@ -330,23 +380,24 @@ class _UpdateSheetState extends State<UpdateSheet> {
                     ),
                   ),
                 ),
-                Expanded(
-                  child: TextButton(
-                    onPressed: _downloading
-                        ? null
-                        : () async {
-                            await _service.skipVersion(info.version);
-                            if (context.mounted) Navigator.pop(context);
-                          },
-                    child: Text(
-                      'Lewati versi ini',
-                      style: TextStyle(
-                        color: theme.textMuted,
-                        fontWeight: FontWeight.w600,
+                if (!isStandalone)
+                  Expanded(
+                    child: TextButton(
+                      onPressed: _downloading
+                          ? null
+                          : () async {
+                              await _service.skipVersion(info.version);
+                              if (context.mounted) Navigator.pop(context);
+                            },
+                      child: Text(
+                        'Lewati versi ini',
+                        style: TextStyle(
+                          color: theme.textMuted,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ),
-                ),
               ],
             ),
           ],

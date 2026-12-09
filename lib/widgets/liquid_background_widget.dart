@@ -25,7 +25,7 @@ class IosSpringButton extends StatefulWidget {
     required this.child,
     this.onTap,
     this.onLongPress,
-    this.scaleDown = 0.92,
+    this.scaleDown = 0.95,
     this.borderRadius = 999.0,
     this.enableHaptic = true,
     this.enableBloom = true,
@@ -136,7 +136,7 @@ class _IosSpringButtonState extends State<IosSpringButton> {
     } else {
       animatedBody = AnimatedScale(
         scale: _pressed ? widget.scaleDown : 1.0,
-        duration: Duration(milliseconds: _pressed ? 75 : 310),
+        duration: Duration(milliseconds: _pressed ? 85 : 290),
         curve: _pressed ? Curves.easeOutCubic : const _Ios27SpringCurve(),
         child: widget.enableBloom
             ? Stack(
@@ -147,22 +147,13 @@ class _IosSpringButtonState extends State<IosSpringButton> {
                     child: IgnorePointer(
                       child: AnimatedOpacity(
                         opacity: _pressed ? 1.0 : 0.0,
-                        duration: Duration(milliseconds: _pressed ? 60 : 210),
+                        duration: Duration(milliseconds: _pressed ? 55 : 180),
                         curve: Curves.easeOut,
                         child: DecoratedBox(
                           decoration: BoxDecoration(
                             borderRadius:
                                 BorderRadius.circular(widget.borderRadius),
-                            gradient: RadialGradient(
-                              center: const Alignment(-0.25, -0.35),
-                              radius: 1.15,
-                              colors: [
-                                Colors.white.withOpacity(0.18),
-                                Colors.white.withOpacity(0.05),
-                                Colors.transparent,
-                              ],
-                              stops: const [0.0, 0.55, 1.0],
-                            ),
+                            color: Colors.white.withOpacity(0.11),
                           ),
                         ),
                       ),
@@ -190,14 +181,15 @@ class _IosSpringButtonState extends State<IosSpringButton> {
   }
 }
 
-/// Custom 90/120Hz Fluid Spring Curve with subtle elastic overshoot
+/// Custom 90/120Hz Organic Spring Curve — silky damped bounce with zero stiffness
 class _Ios27SpringCurve extends Curve {
   const _Ios27SpringCurve();
 
   @override
   double transformInternal(double t) {
     final inv = 1.0 - t;
-    return 1.0 - (inv * inv * (math.cos(t * math.pi * 2.15) * 0.28 + 0.72));
+    final damp = inv * inv * inv;
+    return 1.0 - (damp * math.cos(t * math.pi * 1.45));
   }
 }
 
@@ -248,9 +240,67 @@ class LiquidGlassBox extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = context.watch<ThemeProvider>();
     final isBrutal = theme.isNeoBrutalism;
+    final isIpod = theme.isClassicIpod;
     final baseTint = tintColor ?? Colors.white;
     final effectiveAlignment = alignment ??
         ((width != null || height != null) ? Alignment.center : null);
+
+    if (isIpod) {
+      final hasCustomTint = tintColor != null && tintColor != Colors.white;
+      final baseCard = theme.cardBgColor;
+      final fillBg = hasCustomTint
+          ? Color.lerp(
+              baseCard,
+              baseTint,
+              theme.isLightCanvas ? 0.14 : 0.22,
+            )!
+          : baseCard;
+      final ipodRadius = borderRadius.clamp(10.0, 16.0);
+      Widget ipodCard = Container(
+        width: width,
+        height: height,
+        margin: margin,
+        decoration: BoxDecoration(
+          color: fillBg,
+          borderRadius: BorderRadius.circular(ipodRadius),
+          border: Border.all(
+            color: theme.ipodWheelBorder,
+            width: 1.1,
+          ),
+          boxShadow: boxShadow ??
+              [
+                BoxShadow(
+                  color: Colors.black.withOpacity(theme.isLightCanvas ? 0.05 : 0.25),
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(math.max(0, ipodRadius - 1.1)),
+          child: Container(
+            alignment: effectiveAlignment,
+            padding: padding ?? EdgeInsets.zero,
+            child: child,
+          ),
+        ),
+      );
+      if (onTap != null && enableSpring) {
+        return IosSpringButton(
+          onTap: onTap,
+          scaleDown: scaleDown,
+          borderRadius: ipodRadius,
+          child: ipodCard,
+        );
+      } else if (onTap != null) {
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: ipodCard,
+        );
+      }
+      return ipodCard;
+    }
 
     if (isBrutal) {
       final hasCustomTint = tintColor != null && tintColor != Colors.white;
@@ -260,8 +310,8 @@ class LiquidGlassBox extends StatelessWidget {
               baseCard,
               baseTint,
               theme.isLightCanvas
-                  ? (tintOpacity * 1.55).clamp(0.16, 0.44)
-                  : (tintOpacity * 1.35).clamp(0.14, 0.36),
+                  ? (tintOpacity * 1.45).clamp(0.14, 0.38)
+                  : (tintOpacity * 1.25).clamp(0.12, 0.32),
             )!
           : baseCard;
 
@@ -270,9 +320,9 @@ class LiquidGlassBox extends StatelessWidget {
               (width! - height!).abs() < 2.0 &&
               borderRadius >= width! * 0.45)
           ? 12.0
-          : borderRadius.clamp(10.0, 14.0);
+          : borderRadius.clamp(12.0, 16.0);
 
-      final shadowOffset = enableShadow ? 4.5 : 3.5;
+      final shadowOffset = enableShadow ? 3.4 : 2.5;
 
       Widget brutalCard = Container(
         width: width,
@@ -283,19 +333,19 @@ class LiquidGlassBox extends StatelessWidget {
           borderRadius: BorderRadius.circular(brutalRadius),
           border: Border.all(
             color: theme.brutalBorderColor,
-            width: 2.2,
+            width: 1.8,
           ),
           boxShadow: boxShadow ??
               [
                 BoxShadow(
-                  color: theme.brutalShadowColor,
+                  color: theme.brutalShadowColor.withOpacity(0.92),
                   blurRadius: 0,
                   offset: Offset(shadowOffset, shadowOffset),
                 ),
               ],
         ),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(math.max(0, brutalRadius - 2.2)),
+          borderRadius: BorderRadius.circular(math.max(0, brutalRadius - 1.8)),
           child: Container(
             alignment: effectiveAlignment,
             padding: padding ?? EdgeInsets.zero,
@@ -321,35 +371,47 @@ class LiquidGlassBox extends StatelessWidget {
       return brutalCard;
     }
 
-    // Liquid Glass Mode — Crystal-clear chromatic refraction (zero muddy gray)
+    // Liquid Glass Mode — Deep Smoked Obsidian (OLED) & Refined Translucent Dark Glass
+    final isOled = theme.oledPureBlack;
     final hasCustomTint = tintColor != null && tintColor != Colors.white;
     final prismPrimary = hasCustomTint
         ? baseTint
-        : Color.lerp(Colors.white, theme.accentColor, 0.46)!;
+        : Color.lerp(Colors.white, theme.accentColor, isOled ? 0.24 : 0.34)!;
     final prismSecondary =
-        Color.lerp(prismPrimary, theme.secondaryAccentColor, 0.40)!;
+        Color.lerp(prismPrimary, theme.secondaryAccentColor, 0.32)!;
+
+    final List<Color> surfaceColors = isOled
+        ? [
+            Color.lerp(const Color(0xFF12151E), prismPrimary, hasCustomTint ? 0.16 : 0.04)!
+                .withOpacity((0.78 + tintOpacity * 0.45).clamp(0.72, 0.94)),
+            const Color(0xFF0A0C12)
+                .withOpacity((0.84 + tintOpacity * 0.30).clamp(0.78, 0.95)),
+            Color.lerp(const Color(0xFF090B10), prismSecondary, hasCustomTint ? 0.12 : 0.03)!
+                .withOpacity((0.86 + tintOpacity * 0.25).clamp(0.82, 0.96)),
+          ]
+        : [
+            Color.lerp(const Color(0xFF171D2E), prismPrimary, hasCustomTint ? 0.24 : 0.10)!
+                .withOpacity((0.44 + tintOpacity * 0.85).clamp(0.38, 0.78)),
+            const Color(0xFF0E1320)
+                .withOpacity((0.52 + tintOpacity * 0.65).clamp(0.46, 0.82)),
+            Color.lerp(const Color(0xFF0C101C), prismSecondary, hasCustomTint ? 0.18 : 0.08)!
+                .withOpacity((0.54 + tintOpacity * 0.65).clamp(0.48, 0.84)),
+          ];
 
     Widget innerSurface = CustomPaint(
       foregroundPainter: _LiquidGlassRimPainter(
         borderRadius: borderRadius,
-        rimIntensity: (rimIntensity * 1.12).clamp(0.0, 0.92),
+        rimIntensity: (rimIntensity * (isOled ? 0.72 : 0.94)).clamp(0.0, 0.82),
         accentTint: prismPrimary,
       ),
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(borderRadius),
           gradient: LinearGradient(
-            begin: const Alignment(-0.94, -0.96),
-            end: const Alignment(0.94, 0.96),
-            colors: [
-              Colors.white.withOpacity((tintOpacity + 0.125).clamp(0.0, 0.48)),
-              Color.lerp(Colors.white, prismPrimary, 0.55)!
-                  .withOpacity((tintOpacity + 0.055).clamp(0.0, 0.38)),
-              prismSecondary
-                  .withOpacity((tintOpacity + 0.035).clamp(0.0, 0.32)),
-              prismPrimary.withOpacity((tintOpacity + 0.085).clamp(0.0, 0.42)),
-            ],
-            stops: const [0.0, 0.36, 0.74, 1.0],
+            begin: const Alignment(-0.92, -0.96),
+            end: const Alignment(0.92, 0.96),
+            colors: surfaceColors,
+            stops: const [0.0, 0.48, 1.0],
           ),
         ),
         child: Container(
@@ -360,14 +422,15 @@ class LiquidGlassBox extends StatelessWidget {
       ),
     );
 
-    if (enableBlur) {
-      final sigma = blurSigma ?? theme.glassBlurSigma;
+    final effectiveSigma = blurSigma ?? theme.glassBlurSigma;
+    if (enableBlur && !isOled && effectiveSigma > 0.5) {
+      final sigma = effectiveSigma.clamp(8.0, 12.0);
       innerSurface = ClipRRect(
         borderRadius: BorderRadius.circular(borderRadius),
         child: BackdropFilter(
           filter: ImageFilter.blur(
-            sigmaX: sigma.clamp(12.0, 30.0),
-            sigmaY: sigma.clamp(12.0, 30.0),
+            sigmaX: sigma,
+            sigmaY: sigma,
           ),
           child: innerSurface,
         ),
@@ -455,25 +518,62 @@ class IosGlassIconButton extends StatelessWidget {
     final theme = context.watch<ThemeProvider>();
     final accent = activeColor ?? theme.accentColor;
 
-    if (theme.isNeoBrutalism) {
-      final fill = isActive ? accent : theme.cardBgColor;
-      final fg = isActive ? const Color(0xFF111111) : theme.textPrimary;
+    if (theme.isClassicIpod) {
+      final fill = isActive ? accent : theme.ipodWheelBg;
+      final fg = isActive
+          ? (accent.computeLuminance() > 0.45
+              ? const Color(0xFF111111)
+              : Colors.white)
+          : theme.textPrimary;
       Widget btn = IosSpringButton(
         onTap: onTap,
-        borderRadius: 11,
+        scaleDown: 0.90,
+        borderRadius: size / 2,
         child: Container(
           width: size,
           height: size,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: fill,
-            borderRadius: BorderRadius.circular(11),
-            border: Border.all(color: theme.brutalBorderColor, width: 2.0),
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: isActive ? accent : theme.ipodWheelBorder,
+              width: 1.1,
+            ),
             boxShadow: [
               BoxShadow(
-                color: theme.brutalShadowColor,
+                color: Colors.black.withOpacity(theme.isLightCanvas ? 0.06 : 0.25),
+                blurRadius: 6,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Icon(icon, size: iconSize, color: fg),
+        ),
+      );
+      if (tooltip != null) return Tooltip(message: tooltip!, child: btn);
+      return btn;
+    }
+
+    if (theme.isNeoBrutalism) {
+      final fill = isActive ? accent : theme.cardBgColor;
+      final fg = isActive ? const Color(0xFF111111) : theme.textPrimary;
+      Widget btn = IosSpringButton(
+        onTap: onTap,
+        borderRadius: 12,
+        child: Container(
+          width: size,
+          height: size,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: fill,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: theme.brutalBorderColor, width: 1.7),
+            boxShadow: [
+              BoxShadow(
+                color: theme.brutalShadowColor.withOpacity(0.90),
                 blurRadius: 0,
-                offset: const Offset(2.8, 2.8),
+                offset: const Offset(2.2, 2.2),
               ),
             ],
           ),
@@ -549,14 +649,17 @@ class IosGlassPillButton extends StatelessWidget {
     final theme = context.watch<ThemeProvider>();
     final accent = activeColor ?? theme.accentColor;
 
-    if (theme.isNeoBrutalism) {
-      final fill = isActive
-          ? accent
-          : (theme.isLightCanvas ? const Color(0xFFFFFDF7) : theme.cardBgColor);
-      final fg = isActive ? const Color(0xFF111111) : theme.textPrimary;
+    if (theme.isClassicIpod) {
+      final fill = isActive ? accent : theme.cardBgColor;
+      final fg = isActive
+          ? (accent.computeLuminance() > 0.45
+              ? const Color(0xFF111111)
+              : Colors.white)
+          : theme.textPrimary;
       return IosSpringButton(
         onTap: onTap,
-        borderRadius: 10,
+        scaleDown: 0.94,
+        borderRadius: height / 2,
         child: Container(
           width: expand ? double.infinity : null,
           height: height,
@@ -564,13 +667,61 @@ class IosGlassPillButton extends StatelessWidget {
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: fill,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: theme.brutalBorderColor, width: 1.9),
+            borderRadius: BorderRadius.circular(height / 2),
+            border: Border.all(
+              color: isActive ? accent : theme.ipodWheelBorder,
+              width: 1.0,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: fontSize + 2.2, color: fg),
+                const SizedBox(width: 5),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: fg,
+                    fontSize: fontSize,
+                    fontWeight: FontWeight.w700,
+                    height: 1.1,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (theme.isNeoBrutalism) {
+      final fill = isActive
+          ? accent
+          : (theme.isLightCanvas ? const Color(0xFFFFFDF7) : theme.cardBgColor);
+      final fg = isActive ? const Color(0xFF111111) : theme.textPrimary;
+      return IosSpringButton(
+        onTap: onTap,
+        borderRadius: 11,
+        child: Container(
+          width: expand ? double.infinity : null,
+          height: height,
+          padding: padding,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: fill,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: theme.brutalBorderColor, width: 1.7),
             boxShadow: [
               BoxShadow(
-                color: theme.brutalShadowColor,
+                color: theme.brutalShadowColor.withOpacity(0.90),
                 blurRadius: 0,
-                offset: const Offset(2.4, 2.4),
+                offset: const Offset(2.0, 2.0),
               ),
             ],
           ),
@@ -616,8 +767,8 @@ class IosGlassPillButton extends StatelessWidget {
         borderRadius: height / 2,
         padding: padding,
         tintColor: isActive ? accent : Colors.white,
-        tintOpacity: isActive ? 0.25 : 0.09,
-        rimIntensity: isActive ? 0.56 : 0.34,
+        tintOpacity: isActive ? 0.25 : 0.055,
+        rimIntensity: isActive ? 0.54 : 0.24,
         alignment: Alignment.center,
         enableSpring: false,
         child: Row(
@@ -677,6 +828,22 @@ class ZunifySheetContainer extends StatelessWidget {
     final theme = context.watch<ThemeProvider>();
     final isBrutal = theme.isNeoBrutalism;
 
+    if (theme.isClassicIpod) {
+      return Container(
+        height: height,
+        constraints: constraints,
+        padding: padding,
+        decoration: BoxDecoration(
+          color: theme.sheetBgColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+          border: Border(
+            top: BorderSide(color: theme.ipodWheelBorder, width: 1.2),
+          ),
+        ),
+        child: child,
+      );
+    }
+
     if (isBrutal) {
       return Container(
         height: height,
@@ -684,73 +851,79 @@ class ZunifySheetContainer extends StatelessWidget {
         padding: padding,
         decoration: BoxDecoration(
           color: theme.sheetBgColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
           border: Border(
-            top: BorderSide(color: theme.brutalBorderColor, width: 2.8),
-            left: BorderSide(color: theme.brutalBorderColor, width: 2.2),
-            right: BorderSide(color: theme.brutalBorderColor, width: 2.2),
+            top: BorderSide(color: theme.brutalBorderColor, width: 2.2),
+            left: BorderSide(color: theme.brutalBorderColor, width: 1.8),
+            right: BorderSide(color: theme.brutalBorderColor, width: 1.8),
           ),
         ),
         child: child,
       );
     }
 
-    // Real-Time Frosted Optical Liquid Glass Sheet
+    // Lightweight Frosted Obsidian / Liquid Glass Sheet
+    final isOled = theme.oledPureBlack;
     final accent = theme.accentColor;
     final secondary = theme.secondaryAccentColor;
-    final sigma = (blurSigma ?? (theme.glassBlurSigma * 1.18)).clamp(
-      16.0,
-      36.0,
+    final sigma = (blurSigma ?? 14.0).clamp(10.0, 14.0);
+
+    final sheetBody = CustomPaint(
+      foregroundPainter: _LiquidGlassRimPainter(
+        borderRadius: 28,
+        rimIntensity: isOled ? 0.32 : 0.40,
+        accentTint: accent,
+      ),
+      child: Container(
+        height: height,
+        constraints: constraints,
+        padding: padding,
+        decoration: BoxDecoration(
+          borderRadius:
+              const BorderRadius.vertical(top: Radius.circular(28)),
+          gradient: LinearGradient(
+            begin: const Alignment(-0.85, -1.0),
+            end: const Alignment(0.85, 1.0),
+            colors: isOled
+                ? [
+                    Color.lerp(const Color(0xFF0E1016), accent, 0.06)!
+                        .withOpacity(0.96),
+                    const Color(0xFF090B0F).withOpacity(0.97),
+                    const Color(0xFF06080B).withOpacity(0.99),
+                  ]
+                : [
+                    Color.lerp(const Color(0xFF131826), accent, 0.10)!
+                        .withOpacity(0.90),
+                    const Color(0xFF0C101B).withOpacity(0.93),
+                    Color.lerp(const Color(0xFF090C15), secondary, 0.08)!
+                        .withOpacity(0.96),
+                  ],
+            stops: const [0.0, 0.50, 1.0],
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.48),
+              blurRadius: 24,
+              offset: const Offset(0, -6),
+            ),
+          ],
+        ),
+        child: child,
+      ),
     );
 
+    if (isOled) {
+      return ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        child: sheetBody,
+      );
+    }
+
     return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
-        child: CustomPaint(
-          foregroundPainter: _LiquidGlassRimPainter(
-            borderRadius: 30,
-            rimIntensity: 0.48,
-            accentTint: accent,
-          ),
-          child: Container(
-            height: height,
-            constraints: constraints,
-            padding: padding,
-            decoration: BoxDecoration(
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(30)),
-              gradient: LinearGradient(
-                begin: const Alignment(-0.90, -1.0),
-                end: const Alignment(0.90, 1.0),
-                colors: [
-                  Color.lerp(
-                    const Color(0xFF10182E),
-                    accent,
-                    0.26,
-                  )!
-                      .withOpacity(0.76),
-                  const Color(0xFF0A0F1E).withOpacity(0.80),
-                  Color.lerp(
-                    const Color(0xFF090D1A),
-                    secondary,
-                    0.20,
-                  )!
-                      .withOpacity(0.84),
-                ],
-                stops: const [0.0, 0.52, 1.0],
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.45),
-                  blurRadius: 32,
-                  offset: const Offset(0, -8),
-                ),
-              ],
-            ),
-            child: child,
-          ),
-        ),
+        child: sheetBody,
       ),
     );
   }
@@ -866,8 +1039,10 @@ class _LiquidGlassRimPainter extends CustomPainter {
       oldDelegate.accentTint != accentTint;
 }
 
-/// Full-Bleed Ambient Backdrop Engine (90/120Hz Optimized)
-class LiquidBackgroundWidget extends StatefulWidget {
+/// Full-Bleed Ambient Backdrop Engine (Zero-Idle-GPU 90/120Hz Optimized)
+/// Rasterizes ambient aurora gradients ONCE per color change inside isolated
+/// RepaintBoundaries — 0% background ticker cost while scrolling or idle!
+class LiquidBackgroundWidget extends StatelessWidget {
   final Color primaryColor;
   final Color secondaryColor;
   final Color baseColor;
@@ -886,66 +1061,51 @@ class LiquidBackgroundWidget extends StatefulWidget {
   });
 
   @override
-  State<LiquidBackgroundWidget> createState() => _LiquidBackgroundWidgetState();
-}
-
-class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  late final AnimationController _controller;
-  bool _appResumed = true;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 26),
-    )..repeat();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _appResumed = state == AppLifecycleState.resumed;
-    _syncTickerState();
-  }
-
-  void _syncTickerState({bool? isBrutalOverride}) {
-    if (!mounted) return;
-    final isBrutal =
-        isBrutalOverride ?? context.read<ThemeProvider>().isNeoBrutalism;
-    final shouldAnimate = _appResumed && !isBrutal;
-    if (shouldAnimate && !_controller.isAnimating) {
-      _controller.repeat();
-    } else if (!shouldAnimate && _controller.isAnimating) {
-      _controller.stop();
-    }
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final isBrutal =
         context.select<ThemeProvider, bool>((t) => t.isNeoBrutalism);
+    final isIpod =
+        context.select<ThemeProvider, bool>((t) => t.isClassicIpod);
     final isLight =
         context.select<ThemeProvider, bool>((t) => t.isLightCanvas);
-    final blurMult =
-        context.select<ThemeProvider, double>((t) => t.blurIntensity);
-    final animSpeed = context
-        .select<ThemeProvider, double>((t) => t.animationSpeedMultiplier);
+    final isOled =
+        context.select<ThemeProvider, bool>((t) => t.oledPureBlack);
 
-    _syncTickerState(isBrutalOverride: isBrutal);
+    final effectiveIntensity = intensity.clamp(0.20, 0.68);
+    final double artBackdropOpacity = isOled
+        ? (effectiveIntensity * 0.24).clamp(0.0, 0.18)
+        : (effectiveIntensity * 0.68).clamp(0.0, 0.56);
+    final double orbIntensity = isOled
+        ? (effectiveIntensity * 0.26).clamp(0.04, 0.18)
+        : (effectiveIntensity * 0.70).clamp(0.14, 0.48);
 
-    final effectiveIntensity =
-        (widget.intensity * (0.72 + 0.48 * blurMult)).clamp(0.24, 0.88);
-    final blurSigma = (44.0 * blurMult).clamp(20.0, 54.0);
-    final speedFactor = (1.0 / animSpeed).clamp(0.55, 1.45);
+    if (isIpod) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: isLight
+                    ? const [
+                        Color(0xFFF1F4F8),
+                        Color(0xFFE7EAEE),
+                        Color(0xFFDCE1E7),
+                      ]
+                    : const [
+                        Color(0xFF12141B),
+                        Color(0xFF0B0C10),
+                        Color(0xFF06070A),
+                      ],
+              ),
+            ),
+          ),
+          child,
+        ],
+      );
+    }
 
     if (isBrutal) {
       return Stack(
@@ -954,84 +1114,98 @@ class _LiquidBackgroundWidgetState extends State<LiquidBackgroundWidget>
           RepaintBoundary(
             child: CustomPaint(
               painter: _NeoBrutalistBackdropPainter(
-                baseColor: widget.baseColor,
-                accentColor: widget.primaryColor,
+                baseColor: baseColor,
+                accentColor: primaryColor,
                 isLightCanvas: isLight,
               ),
             ),
           ),
-          widget.child,
+          child,
         ],
       );
     }
 
+    final targetPrimary = primaryColor.withOpacity(orbIntensity);
+    final targetSecondary = secondaryColor.withOpacity(orbIntensity * 0.85);
+
     return Stack(
       fit: StackFit.expand,
       children: [
+        // Static backdrop & lightweight Gaussian bokeh cached ONCE per track
         RepaintBoundary(
           child: Stack(
             fit: StackFit.expand,
             children: [
-              ColoredBox(color: widget.baseColor),
-              if (widget.imageUrl != null && widget.imageUrl!.isNotEmpty)
+              ColoredBox(color: baseColor),
+              if (!isOled && imageUrl != null && imageUrl!.isNotEmpty)
                 Opacity(
-                  opacity: (effectiveIntensity * 0.86).clamp(0.0, 0.78),
+                  opacity: artBackdropOpacity,
                   child: ImageFiltered(
                     imageFilter: ImageFilter.blur(
-                      sigmaX: blurSigma,
-                      sigmaY: blurSigma,
+                      sigmaX: 16.0,
+                      sigmaY: 16.0,
                       tileMode: TileMode.decal,
                     ),
                     child: Transform.scale(
-                      scale: 1.22,
+                      scale: 1.18,
                       child: CachedNetworkImage(
-                        imageUrl: widget.imageUrl!,
-                        memCacheWidth: 120,
+                        imageUrl: imageUrl!,
+                        memCacheWidth: 72,
                         fit: BoxFit.cover,
-                        fadeInDuration: const Duration(milliseconds: 260),
+                        fadeInDuration: const Duration(milliseconds: 220),
                         errorWidget: (_, __, ___) => const SizedBox.shrink(),
                       ),
                     ),
                   ),
                 ),
-              IgnorePointer(
-                child: AnimatedBuilder(
-                  animation: _controller,
-                  builder: (context, _) {
-                    final t = _controller.value * 2 * math.pi * speedFactor;
-                    return CustomPaint(
-                      isComplex: true,
-                      painter: _LiquidOrbsPainter(
-                        phase: t,
-                        primaryColor:
-                            widget.primaryColor.withOpacity(effectiveIntensity),
-                        secondaryColor: widget.secondaryColor
-                            .withOpacity(effectiveIntensity * 0.90),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        widget.baseColor.withOpacity(0.10),
-                        widget.baseColor.withOpacity(0.38),
-                        widget.baseColor.withOpacity(0.70),
-                      ],
-                      stops: const [0.0, 0.52, 1.0],
-                    ),
-                  ),
-                ),
-              ),
             ],
           ),
         ),
-        widget.child,
+        // Static aurora mesh that smoothly crossfades ONLY when track/theme color changes
+        IgnorePointer(
+          child: RepaintBoundary(
+            child: TweenAnimationBuilder<Color?>(
+              tween: ColorTween(end: targetPrimary),
+              duration: const Duration(milliseconds: 520),
+              curve: Curves.easeOutCubic,
+              builder: (_, animatedPrimary, __) {
+                return CustomPaint(
+                  painter: _LiquidOrbsPainter(
+                    phase: 0.72,
+                    primaryColor: animatedPrimary ?? targetPrimary,
+                    secondaryColor: targetSecondary,
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        // Static vertical contrast vignette cached once
+        IgnorePointer(
+          child: RepaintBoundary(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: isOled
+                      ? [
+                          baseColor.withOpacity(0.58),
+                          baseColor.withOpacity(0.80),
+                          baseColor.withOpacity(0.96),
+                        ]
+                      : [
+                          baseColor.withOpacity(0.30),
+                          baseColor.withOpacity(0.54),
+                          baseColor.withOpacity(0.84),
+                        ],
+                  stops: const [0.0, 0.50, 1.0],
+                ),
+              ),
+            ),
+          ),
+        ),
+        child,
       ],
     );
   }
@@ -1059,7 +1233,7 @@ class _NeoBrutalistBackdropPainter extends CustomPainter {
         center: const Alignment(0.85, -0.82),
         radius: 0.95,
         colors: [
-          accentColor.withOpacity(isLightCanvas ? 0.16 : 0.12),
+          accentColor.withOpacity(isLightCanvas ? 0.16 : 0.07),
           Colors.transparent,
         ],
       ).createShader(rect);
@@ -1069,7 +1243,7 @@ class _NeoBrutalistBackdropPainter extends CustomPainter {
     final dotPaint = Paint()
       ..color = isLightCanvas
           ? const Color(0xFF111111).withOpacity(0.11)
-          : Colors.white.withOpacity(0.06)
+          : Colors.white.withOpacity(0.042)
       ..style = PaintingStyle.fill;
     const step = 22.0;
     for (double y = 14; y < size.height; y += step) {
@@ -1091,7 +1265,7 @@ class _LiquidOrbsPainter extends CustomPainter {
   final Color primaryColor;
   final Color secondaryColor;
 
-  _LiquidOrbsPainter({
+  const _LiquidOrbsPainter({
     required this.phase,
     required this.primaryColor,
     required this.secondaryColor,
@@ -1115,15 +1289,19 @@ class _LiquidOrbsPainter extends CustomPainter {
       h * (0.72 + 0.12 * math.cos(phase * 0.9)),
     );
 
+    final r1 = w * 0.74;
+    final r2 = w * 0.68;
+    final r3 = w * 0.62;
+
     final paint1 = Paint()
       ..shader = RadialGradient(
         colors: [primaryColor, primaryColor.withOpacity(0.0)],
-      ).createShader(Rect.fromCircle(center: orb1Center, radius: w * 0.76));
+      ).createShader(Rect.fromCircle(center: orb1Center, radius: r1));
 
     final paint2 = Paint()
       ..shader = RadialGradient(
         colors: [secondaryColor, secondaryColor.withOpacity(0.0)],
-      ).createShader(Rect.fromCircle(center: orb2Center, radius: w * 0.70));
+      ).createShader(Rect.fromCircle(center: orb2Center, radius: r2));
 
     final paint3 = Paint()
       ..shader = RadialGradient(
@@ -1131,11 +1309,11 @@ class _LiquidOrbsPainter extends CustomPainter {
           primaryColor.withOpacity(0.55),
           primaryColor.withOpacity(0.0),
         ],
-      ).createShader(Rect.fromCircle(center: orb3Center, radius: w * 0.64));
+      ).createShader(Rect.fromCircle(center: orb3Center, radius: r3));
 
-    canvas.drawCircle(orb1Center, w * 0.76, paint1);
-    canvas.drawCircle(orb2Center, w * 0.70, paint2);
-    canvas.drawCircle(orb3Center, w * 0.64, paint3);
+    canvas.drawCircle(orb1Center, r1, paint1);
+    canvas.drawCircle(orb2Center, r2, paint2);
+    canvas.drawCircle(orb3Center, r3, paint3);
   }
 
   @override

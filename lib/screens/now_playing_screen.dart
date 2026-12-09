@@ -1,16 +1,22 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import '../models/lyric_model.dart';
 import '../providers/library_provider.dart';
 import '../providers/player_provider.dart';
 import '../providers/theme_provider.dart';
+import '../services/audio_output_service.dart';
+import '../widgets/audio_output_sheet.dart';
 import '../widgets/equalizer_sheet.dart';
+import '../widgets/ipod_classic_player.dart';
 import '../widgets/liquid_background_widget.dart';
+import '../widgets/pet_widgets.dart';
 import '../widgets/share_card_modal.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/song_tile_widget.dart';
@@ -30,36 +36,104 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
   // Deterministic Measured-Height LyricPlayhead Engine
   final Map<int, double> _lineHeights = {};
+  final Map<int, GlobalKey> _lyricItemKeys = {};
+  final GlobalKey _lyricsViewportKey = GlobalKey();
   double _lyricsViewportHeight = 360.0;
   int _lastScrolledLyricIdx = -99;
+  int _lastLyricLineCount = 0;
   String? _lastSongId;
   bool _userScrollingLyrics = false;
+  bool _pendingInitialLyricSnap = false;
   bool _isDraggingSeekSlider = false;
   double? _dragSeekMs;
+  double _dismissDragOffset = 0.0;
+  bool _isDismissDragging = false;
+  double _artDragCumulativeDy = 0.0;
 
   Timer? _resumeAutoScrollTimer;
   Timer? _smoothKaraokeTimer;
   final ValueNotifier<int> _smoothPosMs = ValueNotifier<int>(0);
+  PlayerProvider? _playerRef;
+  bool? _lastSyncedLyricsVisible;
 
   @override
   void initState() {
     super.initState();
-    _startSmoothKaraokeClock();
+    AudioOutputService.instance.ensureInitialized();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _playerRef = context.read<PlayerProvider>();
+  }
+
+  void _onTopDismissDragUpdate(DragUpdateDetails details) {
+    final next = (_dismissDragOffset + details.delta.dy).clamp(0.0, 420.0);
+    if (!_isDismissDragging || (next - _dismissDragOffset).abs() >= 0.5) {
+      setState(() {
+        _isDismissDragging = true;
+        _dismissDragOffset = next;
+      });
+    }
+  }
+
+  void _onTopDismissDragEnd(DragEndDetails details) {
+    final vy = details.primaryVelocity ?? 0.0;
+    if (_dismissDragOffset >= 96.0 || vy >= 380.0) {
+      HapticFeedback.lightImpact();
+      Navigator.pop(context);
+      return;
+    }
+    setState(() {
+      _isDismissDragging = false;
+      _dismissDragOffset = 0.0;
+    });
+  }
+
+  void _onTopDismissDragCancel() {
+    if (_dismissDragOffset != 0.0 || _isDismissDragging) {
+      setState(() {
+        _isDismissDragging = false;
+        _dismissDragOffset = 0.0;
+      });
+    }
+  }
+
+  void _syncLyricsClockState() {
+    _playerRef?.setLyricsUiVisible(_showLyricsView);
+    if (_showLyricsView) {
+      final p = _playerRef;
+      if (p != null) {
+        _smoothPosMs.value =
+            p.audioPlayer.position.inMilliseconds + p.lyricsOffsetMs;
+      }
+      if (_smoothKaraokeTimer == null) {
+        _startSmoothKaraokeClock();
+      }
+    } else {
+      _smoothKaraokeTimer?.cancel();
+      _smoothKaraokeTimer = null;
+    }
   }
 
   void _startSmoothKaraokeClock() {
     _smoothKaraokeTimer?.cancel();
     _smoothKaraokeTimer = Timer.periodic(
-      const Duration(milliseconds: 40),
+      const Duration(milliseconds: 45),
       (_) {
-        if (!mounted || !_showLyricsView) return;
+        if (!mounted || !_showLyricsView) {
+          _smoothKaraokeTimer?.cancel();
+          _smoothKaraokeTimer = null;
+          return;
+        }
         final player = context.read<PlayerProvider>();
         final song = player.currentSong;
         if (song == null) return;
 
         final ms =
             player.audioPlayer.position.inMilliseconds + player.lyricsOffsetMs;
-        if ((ms - _smoothPosMs.value).abs() >= 36) {
+        if ((ms - _smoothPosMs.value).abs() >= 40) {
           _smoothPosMs.value = ms;
         }
 
@@ -83,6 +157,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
   @override
   void dispose() {
+    _playerRef?.setLyricsUiVisible(false);
     _resumeAutoScrollTimer?.cancel();
     _smoothKaraokeTimer?.cancel();
     _smoothPosMs.dispose();
@@ -122,36 +197,56 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     int activeIdx,
     int totalLines, {
     bool force = false,
+    bool instant = false,
   }) {
     if (!_showLyricsView || _userScrollingLyrics || totalLines <= 0) return;
     if (!_lyricsScrollController.hasClients) return;
 
     if (_lastSongId != videoId) {
       _lineHeights.clear();
+      _lyricItemKeys.clear();
       _lastSongId = videoId;
       _lastScrolledLyricIdx = -99;
     }
 
     final targetIdx = activeIdx < 0 ? 0 : activeIdx.clamp(0, totalLines - 1);
-    if (!force && _lastScrolledLyricIdx == activeIdx) return;
-
-    double sumBefore = 0.0;
-    for (int i = 0; i < targetIdx; i++) {
-      sumBefore += (_lineHeights[i] ?? 72.0);
-    }
-
-    final activeHeight = _lineHeights[targetIdx] ?? 76.0;
-    final desiredPlayheadShift =
-        ((_lyricsViewportHeight * 0.24) - 68.0 - (activeHeight * 0.15))
-            .clamp(-12.0, 56.0);
+    if (!force && !instant && _lastScrolledLyricIdx == activeIdx) return;
 
     final maxExt = _lyricsScrollController.position.maxScrollExtent;
-    final rawTarget = targetIdx == 0 ? 0.0 : (sumBefore - desiredPlayheadShift);
-    final targetOffset = rawTarget.clamp(0.0, maxExt);
+    double targetOffset;
+
+    // Prefer exact rendered RenderBox position when available (zero height-guess drift!)
+    final itemCtx = _lyricItemKeys[targetIdx]?.currentContext;
+    final viewportCtx = _lyricsViewportKey.currentContext;
+    if (itemCtx != null && viewportCtx != null) {
+      final itemBox = itemCtx.findRenderObject() as RenderBox?;
+      final vpBox = viewportCtx.findRenderObject() as RenderBox?;
+      if (itemBox != null &&
+          vpBox != null &&
+          itemBox.hasSize &&
+          vpBox.hasSize) {
+        final itemTopInViewport =
+            itemBox.localToGlobal(Offset.zero, ancestor: vpBox).dy;
+        final desiredTop =
+            ((vpBox.size.height * 0.28) - (itemBox.size.height * 0.25))
+                .clamp(52.0, vpBox.size.height * 0.40);
+        targetOffset = (_lyricsScrollController.offset +
+                (itemTopInViewport - desiredTop))
+            .clamp(0.0, maxExt);
+      } else {
+        targetOffset = _estimateLyricOffset(targetIdx, maxExt);
+      }
+    } else {
+      targetOffset = _estimateLyricOffset(targetIdx, maxExt);
+    }
 
     _lastScrolledLyricIdx = activeIdx;
 
-    if ((targetOffset - _lyricsScrollController.offset).abs() > 1.5) {
+    if (instant) {
+      if ((targetOffset - _lyricsScrollController.offset).abs() > 0.5) {
+        _lyricsScrollController.jumpTo(targetOffset);
+      }
+    } else if ((targetOffset - _lyricsScrollController.offset).abs() > 1.5) {
       final dur = context.read<ThemeProvider>().animDuration(360);
       _lyricsScrollController.animateTo(
         targetOffset,
@@ -159,6 +254,54 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         curve: Curves.easeOutCubic,
       );
     }
+  }
+
+  double _estimateLyricOffset(int targetIdx, double maxExt) {
+    double sumBefore = 0.0;
+    for (int i = 0; i < targetIdx; i++) {
+      sumBefore += (_lineHeights[i] ?? 82.0);
+    }
+    final activeHeight = _lineHeights[targetIdx] ?? 82.0;
+    final desiredPlayheadShift =
+        ((_lyricsViewportHeight * 0.24) - 68.0 - (activeHeight * 0.15))
+            .clamp(-12.0, 56.0);
+    final rawTarget = targetIdx == 0 ? 0.0 : (sumBefore - desiredPlayheadShift);
+    return rawTarget.clamp(0.0, maxExt);
+  }
+
+  void _openLyricsAndSnap(PlayerProvider player) {
+    final song = player.currentSong;
+    final total = player.currentLyrics?.lines.length ?? 0;
+    setState(() {
+      _showLyricsView = true;
+      _userScrollingLyrics = false;
+      _lastScrolledLyricIdx = -99;
+      _pendingInitialLyricSnap = true;
+    });
+    if (song == null || total <= 0) return;
+    // Frame 1: jump immediately once SingleChildScrollView attaches
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_showLyricsView) return;
+      _scrollToActiveLyric(
+        song.videoId,
+        player.activeLyricIndex,
+        total,
+        force: true,
+        instant: true,
+      );
+      // Frame 2: fine-tune exact RenderBox offset after all lyric heights lay out
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_showLyricsView) return;
+        _pendingInitialLyricSnap = false;
+        _scrollToActiveLyric(
+          song.videoId,
+          player.activeLyricIndex,
+          player.currentLyrics?.lines.length ?? total,
+          force: true,
+          instant: true,
+        );
+      });
+    });
   }
 
   void _openShareModal(BuildContext context, PlayerProvider player) {
@@ -184,6 +327,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     final theme = context.watch<ThemeProvider>();
     final song = player.currentSong;
 
+    if (_lastSyncedLyricsVisible != _showLyricsView) {
+      _lastSyncedLyricsVisible = _showLyricsView;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncLyricsClockState();
+      });
+    }
+
     if (song == null) {
       return const Scaffold(body: SizedBox.shrink());
     }
@@ -198,136 +348,266 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
     if (_lastSongId != song.videoId) {
       _lineHeights.clear();
+      _lyricItemKeys.clear();
       _lastSongId = song.videoId;
       _lastScrolledLyricIdx = -99;
+      _lastLyricLineCount = 0;
+      if (_showLyricsView) _pendingInitialLyricSnap = true;
+    }
+
+    if (_showLyricsView && totalLyricLines > 0 && _lastLyricLineCount != totalLyricLines) {
+      _lastLyricLineCount = totalLyricLines;
+      _pendingInitialLyricSnap = true;
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      final useInstant = _pendingInitialLyricSnap;
+      if (useInstant && _lyricsScrollController.hasClients && totalLyricLines > 0) {
+        _pendingInitialLyricSnap = false;
+      }
       _scrollToActiveLyric(
         song.videoId,
         player.activeLyricIndex,
         totalLyricLines,
+        force: useInstant,
+        instant: useInstant,
       );
     });
 
-    return Scaffold(
-      backgroundColor: theme.scaffoldBgColor,
-      body: LiquidBackgroundWidget(
-        primaryColor: ambient,
-        secondaryColor: accent,
-        baseColor: theme.scaffoldBgColor,
-        imageUrl: song.highResArtUrl,
-        intensity: _showLyricsView ? 0.64 : 0.54,
-        child: SafeArea(
-          child: Padding(
-            padding: theme.playerHorizontalPadding,
-            child: Column(
-              children: [
-                // Top Drag Pill Handle
-                Center(
-                  child: Container(
-                    margin: const EdgeInsets.only(top: 2, bottom: 6),
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: theme.dividerColor,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                  ),
-                ),
+    final utilityDock = _buildUtilityDock(
+      context: context,
+      player: player,
+      library: library,
+      theme: theme,
+      accent: accent,
+      song: song,
+      isDownloaded: isDownloaded,
+      downloadProgress: downloadProgress,
+      totalLyricLines: totalLyricLines,
+    );
 
-                // Top Navigation Bar: Close | Musik / Lirik | More
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.center,
+    if (theme.isClassicIpod) {
+      return Scaffold(
+        backgroundColor: theme.scaffoldBgColor,
+        body: IpodClassicPlayer(
+          song: song,
+          player: player,
+          theme: theme,
+          showLyrics: _showLyricsView,
+          onToggleLyrics: () {
+            if (_showLyricsView) {
+              setState(() => _showLyricsView = false);
+            } else {
+              _openLyricsAndSnap(player);
+            }
+          },
+          onMenuTap: () => Navigator.pop(context),
+          lyricsBuilder: _buildBitChordLyricsView(
+            song.videoId,
+            player,
+            theme,
+            accent,
+          ),
+          utilityRow: utilityDock,
+        ),
+      );
+    }
+
+    final dragCornerRadius = (_dismissDragOffset / 6.0).clamp(0.0, 28.0);
+    final dragScale = (1.0 - (_dismissDragOffset / 2400.0)).clamp(0.94, 1.0);
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: AnimatedContainer(
+        duration: _isDismissDragging
+            ? Duration.zero
+            : const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        transform: Matrix4.identity()
+          ..translate(0.0, _dismissDragOffset)
+          ..scale(dragScale, dragScale),
+        transformAlignment: Alignment.topCenter,
+        child: ClipRRect(
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(dragCornerRadius),
+          ),
+          child: LiquidBackgroundWidget(
+            primaryColor: ambient,
+            secondaryColor: accent,
+            baseColor: theme.scaffoldBgColor,
+            imageUrl: song.highResArtUrl,
+            intensity: _showLyricsView ? 0.64 : 0.54,
+            child: SafeArea(
+              child: Padding(
+                padding: theme.playerHorizontalPadding,
+                child: Column(
                   children: [
-                    IosGlassIconButton(
-                      icon: Icons.keyboard_arrow_down_rounded,
-                      size: 38,
-                      iconSize: 24,
-                      onTap: () => Navigator.pop(context),
-                    ),
-                    LiquidGlassBox(
-                      height: 38,
-                      borderRadius: 19,
-                      padding: const EdgeInsets.all(3),
-                      tintOpacity: 0.10,
-                      rimIntensity: 0.38,
-                      child: Row(
+                    // Interactive Top Drag Handle + Header Bar (Pull down anywhere here to exit!)
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onVerticalDragUpdate: _onTopDismissDragUpdate,
+                      onVerticalDragEnd: _onTopDismissDragEnd,
+                      onVerticalDragCancel: _onTopDismissDragCancel,
+                      child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          _modePillButton(
-                            label: 'Musik',
-                            selected: !_showLyricsView,
-                            theme: theme,
-                            accent: accent,
-                            onTap: () => setState(() => _showLyricsView = false),
+                          Center(
+                            child: Container(
+                              margin: const EdgeInsets.only(top: 4, bottom: 6),
+                              width: 40,
+                              height: 4.5,
+                              decoration: BoxDecoration(
+                                color: _isDismissDragging
+                                    ? accent
+                                    : theme.dividerColor.withOpacity(0.95),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ),
                           ),
-                          _modePillButton(
-                            label: 'Lirik',
-                            selected: _showLyricsView,
-                            theme: theme,
-                            accent: accent,
-                            onTap: () {
-                              setState(() {
-                                _showLyricsView = true;
-                                _userScrollingLyrics = false;
-                                _lastScrolledLyricIdx = -99;
-                              });
-                              WidgetsBinding.instance.addPostFrameCallback((_) {
-                                if (!mounted) return;
-                                _scrollToActiveLyric(
-                                  song.videoId,
-                                  player.activeLyricIndex,
-                                  totalLyricLines,
-                                  force: true,
-                                );
-                              });
-                            },
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              IosSpringButton(
+                                borderRadius: 20,
+                                onTap: () {
+                                  if (_showLyricsView) {
+                                    setState(() => _showLyricsView = false);
+                                  } else {
+                                    Navigator.pop(context);
+                                  }
+                                },
+                                child: SizedBox(
+                                  width: 40,
+                                  height: 40,
+                                  child: Icon(
+                                    _showLyricsView
+                                        ? Icons.arrow_back_ios_new_rounded
+                                        : Icons.keyboard_arrow_down_rounded,
+                                    color: theme.textPrimary,
+                                    size: _showLyricsView ? 19 : 28,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      _showLyricsView
+                                          ? 'LIRIK'
+                                          : (player.contextName.isNotEmpty
+                                              ? player.contextName.toUpperCase()
+                                              : 'SEDANG DIPUTAR'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: theme.textMuted,
+                                        fontSize: 10.2,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 1.15,
+                                      ),
+                                    ),
+                                    if (!_showLyricsView &&
+                                        player
+                                            .activeAudioFormatBadge.isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 1.5),
+                                        child: Text(
+                                          player.activeAudioFormatBadge,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: theme.accentText
+                                                .withOpacity(0.86),
+                                            fontSize: 9.6,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: 0.2,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              if (!_showLyricsView)
+                                const NowPlayingMiniPetButton(),
+                              IosSpringButton(
+                                borderRadius: 20,
+                                onTap: () => showSongActionSheet(
+                                  context,
+                                  song: song,
+                                ),
+                                child: SizedBox(
+                                  width: 40,
+                                  height: 40,
+                                  child: Icon(
+                                    Icons.more_horiz_rounded,
+                                    color: theme.textPrimary,
+                                    size: 24,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ),
                     ),
-                    IosGlassIconButton(
-                      icon: Icons.more_horiz_rounded,
-                      size: 38,
-                      iconSize: 21,
-                      onTap: () => showSongActionSheet(
-                        context,
-                        song: song,
-                      ),
-                    ),
-                  ],
-                ),
-                SizedBox(height: 6 * theme.playerSpacingFactor),
+                    SizedBox(height: 6 * theme.playerSpacingFactor),
 
-                // Main Centerpiece: Synced Lyrics View OR Responsive Artwork/Vinyl + Live Lyrics Card
-                Expanded(
-                  child: AnimatedSwitcher(
-                    duration: theme.animDuration(260),
-                    child: _showLyricsView
-                        ? _buildBitChordLyricsView(
-                            song.videoId,
-                            player,
-                            theme,
-                            accent,
-                          )
-                        : GestureDetector(
-                            key: const ValueKey('artwork_or_vinyl_view'),
-                            behavior: HitTestBehavior.translucent,
-                            onVerticalDragEnd: (details) {
-                              if ((details.primaryVelocity ?? 0) < -260) {
-                                setState(() {
-                                  _showLyricsView = true;
-                                  _userScrollingLyrics = false;
-                                  _lastScrolledLyricIdx = -99;
-                                });
-                              } else if ((details.primaryVelocity ?? 0) > 340) {
-                                Navigator.pop(context);
-                              }
-                            },
-                            onHorizontalDragEnd: (details) {
+                    // Main Centerpiece: Synced Lyrics View OR Spacious Apple Music Artwork/Vinyl
+                    Expanded(
+                      child: AnimatedSwitcher(
+                        duration: theme.animDuration(300),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        transitionBuilder: (child, anim) => FadeTransition(
+                          opacity: anim,
+                          child: ScaleTransition(
+                            scale: Tween<double>(
+                              begin: 0.975,
+                              end: 1.0,
+                            ).animate(anim),
+                            child: child,
+                          ),
+                        ),
+                        child: _showLyricsView
+                            ? _buildBitChordLyricsView(
+                                song.videoId,
+                                player,
+                                theme,
+                                accent,
+                              )
+                            : GestureDetector(
+                                key: const ValueKey('artwork_or_vinyl_view'),
+                                behavior: HitTestBehavior.translucent,
+                                onVerticalDragStart: (_) {
+                                  _artDragCumulativeDy = 0.0;
+                                },
+                                onVerticalDragUpdate: (d) {
+                                  _artDragCumulativeDy += d.delta.dy;
+                                  if (_artDragCumulativeDy > 0) {
+                                    _onTopDismissDragUpdate(d);
+                                  }
+                                },
+                                onVerticalDragEnd: (details) {
+                                  final vy = details.primaryVelocity ?? 0.0;
+                                  if (_dismissDragOffset > 0) {
+                                    _onTopDismissDragEnd(details);
+                                    return;
+                                  }
+                                  if (vy < -260 || _artDragCumulativeDy < -65) {
+                                    HapticFeedback.selectionClick();
+                                    _openLyricsAndSnap(player);
+                                  } else if (vy > 340) {
+                                    HapticFeedback.lightImpact();
+                                    Navigator.pop(context);
+                                  }
+                                },
+                                onVerticalDragCancel: _onTopDismissDragCancel,
+                                onHorizontalDragEnd: (details) {
                               final vx = details.primaryVelocity ?? 0;
                               if (vx < -300) {
                                 player.playNext();
@@ -337,68 +617,133 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                             },
                             child: LayoutBuilder(
                               builder: (context, constraints) {
-                                final availableForArt = math
-                                    .min(
-                                      constraints.maxWidth - 20,
-                                      constraints.maxHeight - 104,
-                                    )
-                                    .clamp(160.0, 294.0);
-                                return Column(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceEvenly,
-                                  children: [
-                                    Stack(
-                                      alignment: Alignment.topRight,
-                                      children: [
-                                        theme.playerCoverStyle == 'vinyl'
-                                            ? VinylDiscWidget(
-                                                imageUrl: song.highResArtUrl,
-                                                localImagePath:
-                                                    song.localArtPath,
-                                                isPlaying: player.isPlaying,
-                                                accentColor: accent,
-                                                size: availableForArt,
-                                              )
-                                            : _buildModern3DAlbumArtwork(
-                                                imageUrl: song.highResArtUrl,
-                                                isPlaying: player.isPlaying,
-                                                accent: accent,
-                                                ambient: ambient,
-                                                theme: theme,
-                                                size: availableForArt,
-                                              ),
-                                        Positioned(
-                                          right: 8,
-                                          top: 8,
-                                          child: IosGlassIconButton(
-                                            icon: theme.playerCoverStyle ==
+                                final isVinyl =
+                                    theme.playerCoverStyle == 'vinyl';
+                                final vinylRingReserve = isVinyl ? 44.0 : 0.0;
+                                final maxFit = math.min(
+                                      constraints.maxWidth - 4,
+                                      constraints.maxHeight - 12,
+                                    ) -
+                                    vinylRingReserve;
+                                final double availableForArt = maxFit <= 120.0
+                                    ? math.max(80.0, maxFit)
+                                    : maxFit.clamp(120.0, 356.0);
+                                return Center(
+                                  child: Stack(
+                                    alignment: Alignment.topRight,
+                                    children: [
+                                      Hero(
+                                        tag: 'zunify_now_playing_art',
+                                        flightShuttleBuilder: (
+                                          flightCtx,
+                                          animation,
+                                          direction,
+                                          fromCtx,
+                                          toCtx,
+                                        ) {
+                                          final radiusTween =
+                                              BorderRadiusTween(
+                                            begin: BorderRadius.circular(
+                                              isBrutal ? 8 : 11,
+                                            ),
+                                            end: BorderRadius.circular(
+                                              isBrutal ? 18 : 28,
+                                            ),
+                                          );
+                                          return AnimatedBuilder(
+                                            animation: animation,
+                                            builder: (_, __) {
+                                              return ClipRRect(
+                                                borderRadius: radiusTween
+                                                        .evaluate(animation) ??
+                                                    BorderRadius.circular(20),
+                                                child: CachedNetworkImage(
+                                                  imageUrl: song.highResArtUrl,
+                                                  memCacheWidth: 480,
+                                                  fit: BoxFit.cover,
+                                                  errorWidget: (_, __, ___) =>
+                                                      Container(
+                                                    color: theme.subtleFill,
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                          );
+                                        },
+                                        child: AnimatedSwitcher(
+                                          duration: theme.animDuration(320),
+                                          switchInCurve: Curves.easeOutCubic,
+                                          switchOutCurve: Curves.easeInCubic,
+                                          transitionBuilder: (child, anim) =>
+                                              FadeTransition(
+                                            opacity: anim,
+                                            child: ScaleTransition(
+                                              scale: Tween<double>(
+                                                begin: 0.96,
+                                                end: 1.0,
+                                              ).animate(anim),
+                                              child: child,
+                                            ),
+                                          ),
+                                          child: KeyedSubtree(
+                                            key: ValueKey(
+                                              '${song.videoId}_${theme.playerCoverStyle}',
+                                            ),
+                                            child: theme.playerCoverStyle ==
                                                     'vinyl'
-                                                ? Icons.crop_square_rounded
-                                                : Icons.album_rounded,
-                                            size: 32,
-                                            iconSize: 15,
-                                            tooltip:
-                                                theme.playerCoverStyle == 'vinyl'
-                                                    ? 'Mode Sampul'
-                                                    : 'Mode Piringan',
-                                            onTap: () =>
-                                                theme.setPlayerCoverStyle(
+                                                ? VinylDiscWidget(
+                                                    imageUrl:
+                                                        song.highResArtUrl,
+                                                    localImagePath:
+                                                        song.localArtPath,
+                                                    isPlaying: player.isPlaying,
+                                                    accentColor: accent,
+                                                    size: availableForArt,
+                                                  )
+                                                : _buildModern3DAlbumArtwork(
+                                                    imageUrl:
+                                                        song.highResArtUrl,
+                                                    isPlaying: player.isPlaying,
+                                                    accent: accent,
+                                                    ambient: ambient,
+                                                    theme: theme,
+                                                    size: availableForArt,
+                                                  ),
+                                          ),
+                                        ),
+                                      ),
+                                      Positioned(
+                                        right: 10,
+                                        top: 10,
+                                        child: IosSpringButton(
+                                          borderRadius: 16,
+                                          onTap: () =>
+                                              theme.setPlayerCoverStyle(
+                                            theme.playerCoverStyle == 'vinyl'
+                                                ? 'artwork'
+                                                : 'vinyl',
+                                          ),
+                                          child: Container(
+                                            width: 32,
+                                            height: 32,
+                                            decoration: BoxDecoration(
+                                              color: Colors.black
+                                                  .withOpacity(0.36),
+                                              shape: BoxShape.circle,
+                                            ),
+                                            child: Icon(
                                               theme.playerCoverStyle == 'vinyl'
-                                                  ? 'artwork'
-                                                  : 'vinyl',
+                                                  ? Icons.crop_square_rounded
+                                                  : Icons.album_rounded,
+                                              color: Colors.white
+                                                  .withOpacity(0.92),
+                                              size: 16,
                                             ),
                                           ),
                                         ),
-                                      ],
-                                    ),
-                                    _buildLiveLyricsGlassCard(
-                                      player,
-                                      theme,
-                                      accent,
-                                      song.videoId,
-                                      totalLyricLines,
-                                    ),
-                                  ],
+                                      ),
+                                    ],
+                                  ),
                                 );
                               },
                             ),
@@ -408,7 +753,16 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
 
                 SizedBox(height: 8 * theme.playerSpacingFactor),
 
-                // Song Title, Artist & Quick Actions (Share + Favorite)
+                if (_showLyricsView)
+                  _buildFullscreenLyricsBottomBar(
+                    context: context,
+                    song: song,
+                    player: player,
+                    theme: theme,
+                    accent: accent,
+                  )
+                else ...[
+                // Clean Song Title, Artist & Borderless Quick Actions (Share + Favorite)
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
@@ -422,9 +776,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                             overflow: TextOverflow.ellipsis,
                             style: GoogleFonts.plusJakartaSans(
                               color: theme.textPrimary,
-                              fontSize: 20.5,
+                              fontSize: 21.5,
                               fontWeight: FontWeight.w800,
-                              letterSpacing: -0.4,
+                              letterSpacing: -0.45,
                             ),
                           ),
                           const SizedBox(height: 2),
@@ -459,7 +813,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                     overflow: TextOverflow.ellipsis,
                                     style: GoogleFonts.plusJakartaSans(
                                       color: theme.textSecondary,
-                                      fontSize: 14,
+                                      fontSize: 14.5,
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
@@ -476,31 +830,48 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    IosGlassIconButton(
-                      icon: Icons.ios_share_rounded,
-                      size: 38,
-                      iconSize: 18,
-                      tooltip: 'Bagikan Lirik / Lagu',
-                      onTap: () => _openShareModal(context, player),
+                    const SizedBox(width: 6),
+                    Tooltip(
+                      message: 'Bagikan Lirik / Lagu',
+                      child: IosSpringButton(
+                        borderRadius: 20,
+                        onTap: () => _openShareModal(context, player),
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Icon(
+                            Icons.ios_share_rounded,
+                            color: theme.textSecondary,
+                            size: 21,
+                          ),
+                        ),
+                      ),
                     ),
-                    const SizedBox(width: 8),
-                    IosGlassIconButton(
-                      icon: isFav
-                          ? Icons.favorite_rounded
-                          : Icons.favorite_border_rounded,
-                      size: 38,
-                      iconSize: 19,
-                      activeColor: accent,
-                      isActive: isFav,
-                      tooltip: 'Sukai Lagu',
-                      onTap: () => library.toggleFavorite(song),
+                    Tooltip(
+                      message: 'Sukai Lagu',
+                      child: IosSpringButton(
+                        borderRadius: 20,
+                        onTap: () => library.toggleFavorite(song),
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Icon(
+                            isFav
+                                ? Icons.favorite_rounded
+                                : Icons.favorite_border_rounded,
+                            color: isFav
+                                ? (theme.isLightCanvas
+                                    ? theme.accentText
+                                    : accent)
+                                : theme.textSecondary,
+                            size: 23,
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 10),
 
-                // Capsule Progress Scrubber (Expands on touch)
+                // Dynamic Waveform / Capsule Progress Scrubber (+ A-B Loop & Bookmark Markers)
                 StreamBuilder<Duration>(
                   stream: player.audioPlayer.positionStream,
                   builder: (context, snapshot) {
@@ -513,6 +884,18 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                         ? _dragSeekMs!.clamp(0.0, maxMs)
                         : position.inMilliseconds.toDouble().clamp(0.0, maxMs);
                     final progress = (curMs / maxMs).clamp(0.0, 1.0);
+                    final abStartFrac = player.abLoopStart != null
+                        ? (player.abLoopStart!.inMilliseconds / maxMs)
+                            .clamp(0.0, 1.0)
+                        : null;
+                    final abEndFrac = player.abLoopEnd != null
+                        ? (player.abLoopEnd!.inMilliseconds / maxMs)
+                            .clamp(0.0, 1.0)
+                        : null;
+                    final bookmarks = player.currentSongBookmarks;
+                    final bookmarkFracs = bookmarks
+                        .map((ms) => (ms / maxMs).clamp(0.0, 1.0))
+                        .toList();
 
                     return Column(
                       children: [
@@ -554,70 +937,159 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                   Duration(milliseconds: (p * maxMs).round()),
                                 );
                               },
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 8),
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 180),
-                                  curve: Curves.easeOutCubic,
-                                  height: _isDraggingSeekSlider
-                                      ? 12.0
-                                      : (isBrutal ? 9.0 : 6.0),
-                                  width: double.infinity,
-                                  decoration: BoxDecoration(
-                                    color: isBrutal
-                                        ? theme.cardBgColor
-                                        : Colors.white.withOpacity(0.14),
-                                    borderRadius: BorderRadius.circular(99),
-                                    border: isBrutal
-                                        ? Border.all(
-                                            color: theme.brutalBorderColor,
-                                            width: 1.6,
-                                          )
-                                        : null,
-                                  ),
-                                  child: Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: FractionallySizedBox(
-                                      widthFactor: progress,
-                                      child: Container(
-                                        decoration: isBrutal
-                                            ? BoxDecoration(
-                                                color: accent,
-                                                borderRadius:
-                                                    BorderRadius.circular(99),
-                                              )
-                                            : BoxDecoration(
-                                                borderRadius:
-                                                    BorderRadius.circular(99),
-                                                gradient: LinearGradient(
-                                                  colors: [
-                                                    accent,
-                                                    Colors.white,
-                                                  ],
-                                                  stops: const [0.7, 1.0],
-                                                ),
-                                                boxShadow: [
-                                                  BoxShadow(
-                                                    color: accent.withOpacity(
-                                                      _isDraggingSeekSlider
-                                                          ? 0.65
-                                                          : 0.35,
+                              child: player.waveformSeekbarEnabled
+                                  ? Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 2,
+                                      ),
+                                      child: _DynamicWaveformSeekbar(
+                                        seedKey: song.videoId,
+                                        progress: progress,
+                                        isPlaying: player.isPlaying,
+                                        isDragging: _isDraggingSeekSlider,
+                                        accent: accent,
+                                        isBrutal: isBrutal,
+                                        brutalBorder: theme.brutalBorderColor,
+                                        abStartFrac: abStartFrac,
+                                        abEndFrac: abEndFrac,
+                                        bookmarkFracs: bookmarkFracs,
+                                      ),
+                                    )
+                                  : Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 8,
+                                      ),
+                                      child: Stack(
+                                        clipBehavior: Clip.none,
+                                        alignment: Alignment.centerLeft,
+                                        children: [
+                                          AnimatedContainer(
+                                            duration: const Duration(
+                                              milliseconds: 180,
+                                            ),
+                                            curve: Curves.easeOutCubic,
+                                            height: _isDraggingSeekSlider
+                                                ? 12.0
+                                                : (isBrutal ? 9.0 : 6.0),
+                                            width: double.infinity,
+                                            decoration: BoxDecoration(
+                                              color: isBrutal
+                                                  ? theme.cardBgColor
+                                                  : Colors.white
+                                                      .withOpacity(0.14),
+                                              borderRadius:
+                                                  BorderRadius.circular(99),
+                                              border: isBrutal
+                                                  ? Border.all(
+                                                      color: theme
+                                                          .brutalBorderColor,
+                                                      width: 1.6,
+                                                    )
+                                                  : null,
+                                            ),
+                                            child: Stack(
+                                              children: [
+                                                if (abStartFrac != null &&
+                                                    abEndFrac != null)
+                                                  Positioned(
+                                                    left:
+                                                        abStartFrac * barWidth,
+                                                    width: ((abEndFrac -
+                                                                abStartFrac) *
+                                                            barWidth)
+                                                        .clamp(2.0, barWidth),
+                                                    top: 0,
+                                                    bottom: 0,
+                                                    child: Container(
+                                                      decoration: BoxDecoration(
+                                                        color: accent
+                                                            .withOpacity(0.32),
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(99),
+                                                      ),
                                                     ),
-                                                    blurRadius:
-                                                        _isDraggingSeekSlider
-                                                            ? 14
-                                                            : 8,
                                                   ),
-                                                ],
+                                                Align(
+                                                  alignment:
+                                                      Alignment.centerLeft,
+                                                  child: FractionallySizedBox(
+                                                    widthFactor: progress,
+                                                    child: Container(
+                                                      decoration: isBrutal
+                                                          ? BoxDecoration(
+                                                              color: accent,
+                                                              borderRadius:
+                                                                  BorderRadius
+                                                                      .circular(
+                                                                99,
+                                                              ),
+                                                            )
+                                                          : BoxDecoration(
+                                                              borderRadius:
+                                                                  BorderRadius
+                                                                      .circular(
+                                                                99,
+                                                              ),
+                                                              gradient:
+                                                                  LinearGradient(
+                                                                colors: [
+                                                                  accent,
+                                                                  Colors.white,
+                                                                ],
+                                                                stops: const [
+                                                                  0.7,
+                                                                  1.0,
+                                                                ],
+                                                              ),
+                                                              boxShadow: [
+                                                                BoxShadow(
+                                                                  color: accent
+                                                                      .withOpacity(
+                                                                    _isDraggingSeekSlider
+                                                                        ? 0.65
+                                                                        : 0.35,
+                                                                  ),
+                                                                  blurRadius:
+                                                                      _isDraggingSeekSlider
+                                                                          ? 14
+                                                                          : 8,
+                                                                ),
+                                                              ],
+                                                            ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          for (final bf in bookmarkFracs)
+                                            Positioned(
+                                              left: (bf * barWidth - 3.5)
+                                                  .clamp(0.0, barWidth - 7),
+                                              child: Container(
+                                                width: 7,
+                                                height: 7,
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xFFFFD54F),
+                                                  shape: BoxShape.circle,
+                                                  border: Border.all(
+                                                    color: isBrutal
+                                                        ? theme
+                                                            .brutalBorderColor
+                                                        : Colors.black54,
+                                                    width: 1.0,
+                                                  ),
+                                                ),
                                               ),
+                                            ),
+                                        ],
                                       ),
                                     ),
-                                  ),
-                                ),
-                              ),
                             );
                           },
                         ),
+                        const SizedBox(height: 2),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
@@ -633,6 +1105,113 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
+                            if (player.hasAbLoopPointA)
+                              GestureDetector(
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  player.clearAbLoop();
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: accent.withOpacity(
+                                      isBrutal ? 0.22 : 0.16,
+                                    ),
+                                    borderRadius: BorderRadius.circular(99),
+                                    border: Border.all(
+                                      color: isBrutal
+                                          ? theme.brutalBorderColor
+                                          : accent.withOpacity(0.45),
+                                      width: isBrutal ? 1.2 : 0.8,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.repeat_on_rounded,
+                                        size: 11,
+                                        color: isBrutal
+                                            ? theme.textPrimary
+                                            : accent,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        'A–B ${_formatDuration(player.abLoopStart!)}→${player.abLoopEnd != null ? _formatDuration(player.abLoopEnd!) : "..."}',
+                                        style: TextStyle(
+                                          color: isBrutal
+                                              ? theme.textPrimary
+                                              : accent,
+                                          fontSize: 10.2,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 3),
+                                      Icon(
+                                        Icons.close_rounded,
+                                        size: 11,
+                                        color: isBrutal
+                                            ? theme.textPrimary
+                                            : accent,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            else if (bookmarks.isNotEmpty)
+                              GestureDetector(
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  // Jump to next bookmark after current position, or wrap to first
+                                  final nextBm = bookmarks.firstWhere(
+                                    (ms) => ms > curMs.round() + 1200,
+                                    orElse: () => bookmarks.first,
+                                  );
+                                  player.seekTo(Duration(milliseconds: nextBm));
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: theme.subtleFill,
+                                    borderRadius: BorderRadius.circular(99),
+                                    border: Border.all(
+                                      color: theme.dividerColor,
+                                      width: 0.8,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        Icons.bookmark_rounded,
+                                        size: 11,
+                                        color: Color(0xFFFFD54F),
+                                      ),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        bookmarks.length == 1
+                                            ? _formatDuration(
+                                                Duration(
+                                                  milliseconds: bookmarks.first,
+                                                ),
+                                              )
+                                            : '${bookmarks.length} Momen',
+                                        style: TextStyle(
+                                          color: theme.textSecondary,
+                                          fontSize: 10.2,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             Text(
                               _formatDuration(total),
                               style: TextStyle(
@@ -649,19 +1228,47 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                 ),
                 const SizedBox(height: 6),
 
-                // Main Transport Controls
+                // Main Transport Controls (Apple Music Ultra-Clean — borderless Shuffle & Repeat)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    IosGlassIconButton(
-                      icon: Icons.shuffle_rounded,
-                      size: 40,
-                      iconSize: 19,
-                      activeColor: accent,
-                      isActive: player.shuffleEnabled,
-                      tooltip: 'Acak Lagu',
-                      onTap: () => player.toggleShuffle(),
+                    Tooltip(
+                      message: 'Acak Lagu',
+                      child: IosSpringButton(
+                        borderRadius: 20,
+                        onTap: () => player.toggleShuffle(),
+                        child: SizedBox(
+                          width: 42,
+                          height: 42,
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.shuffle_rounded,
+                                color: player.shuffleEnabled
+                                    ? (theme.isLightCanvas
+                                        ? theme.accentText
+                                        : accent)
+                                    : theme.textMuted,
+                                size: 21,
+                              ),
+                              if (player.shuffleEnabled)
+                                Container(
+                                  margin: const EdgeInsets.only(top: 3),
+                                  width: 4,
+                                  height: 4,
+                                  decoration: BoxDecoration(
+                                    color: theme.isLightCanvas
+                                        ? theme.accentText
+                                        : accent,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                     IosSpringButton(
                       scaleDown: 0.80,
@@ -692,13 +1299,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                 color: accent,
                                 border: Border.all(
                                   color: theme.brutalBorderColor,
-                                  width: 2.6,
+                                  width: 2.4,
                                 ),
                                 boxShadow: [
                                   BoxShadow(
                                     color: theme.brutalShadowColor,
                                     blurRadius: 0,
-                                    offset: const Offset(4.0, 4.0),
+                                    offset: const Offset(3.5, 3.5),
                                   ),
                                 ],
                               )
@@ -707,9 +1314,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                 color: Colors.white,
                                 boxShadow: [
                                   BoxShadow(
-                                    color: accent.withOpacity(0.40),
-                                    blurRadius: 26,
-                                    spreadRadius: 2,
+                                    color: accent.withOpacity(0.36),
+                                    blurRadius: 24,
+                                    spreadRadius: 1,
                                   ),
                                 ],
                               ),
@@ -754,128 +1361,340 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                         ),
                       ),
                     ),
-                    IosGlassIconButton(
-                      icon: player.repeatMode == 2
-                          ? Icons.repeat_one_rounded
-                          : Icons.repeat_rounded,
-                      size: 40,
-                      iconSize: 19,
-                      activeColor: accent,
-                      isActive: player.repeatMode > 0,
-                      tooltip: 'Mode Ulang',
-                      onTap: () => player.cycleRepeatMode(),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-
-                // Logical 5-Slot Bottom Utility Dock: [Tempo | Equalizer | Timer | Unduh | Antrean]
-                LiquidGlassBox(
-                  borderRadius: 24,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 8,
-                  ),
-                  tintOpacity: 0.09,
-                  rimIntensity: 0.38,
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _dockIcon(
-                          icon: Icons.speed_rounded,
-                          label: player.hasCustomSpeedOrPitch
-                              ? player.speedPitchModeLabel
-                              : 'Tempo',
-                          active: player.hasCustomSpeedOrPitch,
-                          theme: theme,
-                          accent: accent,
-                          onTap: () => _showSpeedPitchStudioSheet(
-                            context,
-                            player,
+                    Tooltip(
+                      message: 'Mode Ulang',
+                      child: IosSpringButton(
+                        borderRadius: 20,
+                        onTap: () => player.cycleRepeatMode(),
+                        child: SizedBox(
+                          width: 42,
+                          height: 42,
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                player.repeatMode == 2
+                                    ? Icons.repeat_one_rounded
+                                    : Icons.repeat_rounded,
+                                color: player.repeatMode > 0
+                                    ? (theme.isLightCanvas
+                                        ? theme.accentText
+                                        : accent)
+                                    : theme.textMuted,
+                                size: 21,
+                              ),
+                              if (player.repeatMode > 0)
+                                Container(
+                                  margin: const EdgeInsets.only(top: 3),
+                                  width: 4,
+                                  height: 4,
+                                  decoration: BoxDecoration(
+                                    color: theme.isLightCanvas
+                                        ? theme.accentText
+                                        : accent,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                       ),
-                      Expanded(
-                        child: _dockIcon(
-                          icon: Icons.equalizer_rounded,
-                          label: 'Equalizer',
-                          active: player.eqEnabled,
-                          theme: theme,
-                          accent: accent,
-                          onTap: () {
-                            showModalBottomSheet(
-                              context: context,
-                              isScrollControlled: true,
-                              backgroundColor: Colors.transparent,
-                              builder: (_) => const EqualizerSheet(),
-                            );
-                          },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+
+                // Apple Music Minimalist Bottom Floating Icon Bar
+                utilityDock,
+                const SizedBox(height: 4),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+      ),
+      ),
+    );
+  }
+
+  /// Whisper-thin bottom playback bar shown in Fullscreen Lyrics mode (85% pure lyrics!)
+  Widget _buildFullscreenLyricsBottomBar({
+    required BuildContext context,
+    required dynamic song,
+    required PlayerProvider player,
+    required ThemeProvider theme,
+    required Color accent,
+  }) {
+    final lyrics = player.currentLyrics;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        StreamBuilder<Duration>(
+          stream: player.audioPlayer.positionStream,
+          builder: (_, snap) {
+            final pos = snap.data ?? player.position;
+            final totalMs = player.duration.inMilliseconds;
+            final frac =
+                totalMs > 0 ? (pos.inMilliseconds / totalMs).clamp(0.0, 1.0) : 0.0;
+            return ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: frac,
+                minHeight: 3,
+                backgroundColor: theme.dividerColor,
+                valueColor: AlwaysStoppedAnimation<Color>(accent),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _showLyricsView = false),
+                child: Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: CachedNetworkImage(
+                        imageUrl: song.thumbnailUrl,
+                        width: 38,
+                        height: 38,
+                        memCacheWidth: 96,
+                        fit: BoxFit.cover,
+                        errorWidget: (_, __, ___) =>
+                            const SizedBox(width: 38, height: 38),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            song.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.plusJakartaSans(
+                              color: theme.textPrimary,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            song.artist,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: theme.textSecondary,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (lyrics != null && lyrics.hasNonLatinScript) ...[
+              IosGlassIconButton(
+                icon: player.isRomanizingLyrics
+                    ? Icons.hourglass_top_rounded
+                    : Icons.abc_rounded,
+                size: 36,
+                iconSize: 20,
+                activeColor: accent,
+                isActive: player.showRomanization,
+                tooltip: 'Cara Baca (Romaji / Latin)',
+                onTap: () => player.toggleRomanizationDisplay(),
+              ),
+              const SizedBox(width: 6),
+            ],
+            if (lyrics != null && lyrics.shouldShowTranslation) ...[
+              IosGlassIconButton(
+                icon: player.isTranslatingLyrics
+                    ? Icons.hourglass_top_rounded
+                    : Icons.translate_rounded,
+                size: 36,
+                iconSize: 17,
+                activeColor: accent,
+                isActive: player.showTranslation,
+                tooltip: 'Terjemahan Indonesia',
+                onTap: () async {
+                  final ok = await player.toggleTranslationDisplay();
+                  if (!ok && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        duration: Duration(seconds: 2),
+                        content: Text(
+                          'Terjemahan gagal dimuat. Periksa koneksi lalu ketuk ulang.',
                         ),
                       ),
-                      Expanded(
-                        child: _dockIcon(
-                          icon: player.hasActiveSleepTimer
-                              ? Icons.bedtime_rounded
-                              : Icons.bedtime_outlined,
-                          label: player.hasActiveSleepTimer
-                              ? player.formattedRemainingSleepTime
-                              : 'Timer',
-                          active: player.hasActiveSleepTimer,
-                          theme: theme,
-                          accent: accent,
-                          onTap: () {
-                            showModalBottomSheet(
-                              context: context,
-                              backgroundColor: Colors.transparent,
-                              builder: (_) => const SleepTimerSheet(),
-                            );
-                          },
-                        ),
-                      ),
-                      Expanded(
-                        child: downloadProgress != null
-                            ? Center(
-                                child: SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(
-                                    value: downloadProgress,
-                                    color: theme.accentText,
-                                    strokeWidth: 2.2,
-                                  ),
-                                ),
-                              )
-                            : _dockIcon(
-                                icon: isDownloaded
-                                    ? Icons.download_done_rounded
-                                    : Icons.download_outlined,
-                                label: isDownloaded ? 'Tersimpan' : 'Unduh',
-                                active: isDownloaded,
-                                theme: theme,
-                                accent: accent,
-                                onTap: () {
-                                  if (!isDownloaded) {
-                                    library.downloadSong(
-                                      song,
-                                      highQuality: true,
-                                    );
-                                  }
-                                },
-                              ),
-                      ),
-                      Expanded(
-                        child: _dockIcon(
-                          icon: Icons.queue_music_rounded,
-                          label: 'Antrean',
-                          badgeText: '${player.upcomingCount}',
-                          active: false,
-                          theme: theme,
-                          accent: accent,
-                          onTap: () => _showQueueBottomSheet(context, player),
-                        ),
-                      ),
-                    ],
+                    );
+                  }
+                },
+              ),
+              const SizedBox(width: 8),
+            ],
+            IosGlassIconButton(
+              icon: Icons.tune_rounded,
+              size: 36,
+              iconSize: 17,
+              activeColor: accent,
+              tooltip: 'Pengaturan Lirik',
+              onTap: () => _showLyricsSettingsSheet(context, player, theme, accent),
+            ),
+            const SizedBox(width: 8),
+            IosSpringButton(
+              onTap: () => player.togglePlayPause(),
+              borderRadius: 20,
+              child: Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: accent,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  player.isPlaying
+                      ? Icons.pause_rounded
+                      : Icons.play_arrow_rounded,
+                  color: const Color(0xFF111111),
+                  size: 24,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  void _showLyricsSettingsSheet(
+    BuildContext context,
+    PlayerProvider player,
+    ThemeProvider theme,
+    Color accent,
+  ) {
+    final lyrics = player.currentLyrics;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Consumer2<PlayerProvider, ThemeProvider>(
+        builder: (_, p, t, __) => ZunifySheetContainer(
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: t.dividerColor,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
                   ),
+                ),
+                Text(
+                  'Pengaturan Lirik',
+                  style: GoogleFonts.plusJakartaSans(
+                    color: t.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.cloud_done_rounded, color: t.accentText),
+                  title: Text(
+                    'Sumber Lirik',
+                    style: TextStyle(
+                      color: t.textPrimary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  subtitle: Text(
+                    lyrics?.sourceName ?? 'Otomatis',
+                    style: TextStyle(color: t.textSecondary, fontSize: 12),
+                  ),
+                  trailing: Icon(
+                    Icons.chevron_right_rounded,
+                    color: t.textMuted,
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _showLyricsProviderSheet(context, p);
+                  },
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  activeColor: accent,
+                  title: Text(
+                    'Rata Tengah',
+                    style: TextStyle(
+                      color: t.textPrimary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Default rata kiri ala Apple Music',
+                    style: TextStyle(color: t.textSecondary, fontSize: 12),
+                  ),
+                  value: t.lyricsCenterAligned,
+                  onChanged: (v) => t.setLyricsCenterAligned(v),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Text(
+                      'Sinkronisasi Waktu',
+                      style: TextStyle(
+                        color: t.textPrimary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                      ),
+                    ),
+                    const Spacer(),
+                    IosGlassPillButton(
+                      label: '-0.25s',
+                      height: 32,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      onTap: () => p.adjustLyricsOffset(-250),
+                    ),
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: () => p.resetLyricsOffset(),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Text(
+                          '${(p.lyricsOffsetMs / 1000).toStringAsFixed(2)}s',
+                          style: TextStyle(
+                            color: t.accentText,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    IosGlassPillButton(
+                      label: '+0.25s',
+                      height: 32,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      onTap: () => p.adjustLyricsOffset(250),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -885,218 +1704,1272 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     );
   }
 
-  /// Live Lyrics Preview Card below Artwork
-  Widget _buildLiveLyricsGlassCard(
-    PlayerProvider player,
-    ThemeProvider theme,
-    Color accent,
-    String videoId,
-    int totalLyricLines,
-  ) {
-    final lyrics = player.currentLyrics;
-    final isLoading = player.isLoadingLyrics;
+  /// Minimalist Floating Icon Bar ala Apple Music: [ Lirik | Alat | Unduh | Antrean ]
+  Widget _buildUtilityDock({
+    required BuildContext context,
+    required PlayerProvider player,
+    required LibraryProvider library,
+    required ThemeProvider theme,
+    required Color accent,
+    required dynamic song,
+    required bool isDownloaded,
+    required double? downloadProgress,
+    required int totalLyricLines,
+  }) {
+    final hasActiveAudioTool = player.hasCustomSpeedOrPitch ||
+        player.eqEnabled ||
+        player.stereoBalance.abs() >= 0.04 ||
+        player.hasActiveSleepTimer ||
+        player.isAbLoopActive ||
+        player.skipSilenceEnabled ||
+        player.loudnessNormEnabled;
     final isBrutal = theme.isNeoBrutalism;
+    final isIpod = theme.isClassicIpod;
+    final dividerCol = theme.isLightCanvas
+        ? Colors.black.withOpacity(0.10)
+        : Colors.white.withOpacity(0.14);
 
-    return LiquidGlassBox(
-      borderRadius: 20,
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      tintOpacity: 0.08,
-      rimIntensity: 0.36,
-      onTap: () {
-        setState(() {
-          _showLyricsView = true;
-          _userScrollingLyrics = false;
-          _lastScrolledLyricIdx = -99;
-        });
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
-          _scrollToActiveLyric(
-            videoId,
-            player.activeLyricIndex,
-            totalLyricLines,
-            force: true,
-          );
-        });
-      },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              MiniAudioSpectrumBars(
-                isPlaying: player.isPlaying,
-                color: theme.accentText,
-                height: 11,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                'LIRIK LANGSUNG',
-                style: TextStyle(
-                  color: theme.accentText,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.8,
-                ),
-              ),
-              const Spacer(),
-              if (lyrics != null &&
-                  lyrics.lines.length > 1 &&
-                  lyrics.shouldShowTranslation)
-                GestureDetector(
-                  onTap: () => player.toggleTranslationDisplay(),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    margin: const EdgeInsets.only(right: 8),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: player.showTranslation
-                          ? accent
-                          : theme.subtleFill,
-                      borderRadius: BorderRadius.circular(isBrutal ? 6 : 8),
-                      border: isBrutal
-                          ? Border.all(
-                              color: theme.brutalBorderColor,
-                              width: 1.4,
-                            )
-                          : null,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.translate_rounded,
-                          color: player.showTranslation
-                              ? const Color(0xFF111111)
-                              : theme.textSecondary,
-                          size: 10.5,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          player.isTranslatingLyrics
-                              ? 'Proses...'
-                              : 'Terjemahkan',
-                          style: TextStyle(
-                            color: player.showTranslation
-                                ? const Color(0xFF111111)
-                                : theme.textSecondary,
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w800,
+    Widget buildBarIcon({
+      required IconData icon,
+      required VoidCallback onTap,
+      required String tooltip,
+      bool isActive = false,
+      String? badgeText,
+      double? progress,
+    }) {
+      final activeTint = isIpod
+          ? const Color(0xFF2563EB)
+          : (theme.isLightCanvas ? theme.accentText : accent);
+      final fg = isActive ? activeTint : theme.textSecondary;
+
+      return Tooltip(
+        message: tooltip,
+        child: IosSpringButton(
+          borderRadius: 20,
+          onTap: onTap,
+          child: SizedBox(
+            height: 38,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: isIpod ? 13 : 11),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Stack(
+                    clipBehavior: Clip.none,
+                    alignment: Alignment.center,
+                    children: [
+                      if (progress != null)
+                        SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            value: progress > 0 ? progress : null,
+                            strokeWidth: 2.2,
+                            color: activeTint,
+                          ),
+                        )
+                      else
+                        Icon(icon, size: 20.5, color: fg),
+                      if (isActive && progress == null && badgeText == null)
+                        Positioned(
+                          right: -3,
+                          top: -2,
+                          child: Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              color: activeTint,
+                              shape: BoxShape.circle,
+                            ),
                           ),
                         ),
-                      ],
+                    ],
+                  ),
+                  if (badgeText != null) ...[
+                    const SizedBox(width: 5),
+                    Text(
+                      badgeText,
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: 11.2,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.2,
+                        fontFeatures: const [ui.FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final barContent = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // 0. Lyrics toggle (for Liquid Glass & Neo-Brutalism; iPod uses Center Click Wheel!)
+        if (!isIpod) ...[
+          buildBarIcon(
+            icon: Icons.lyrics_rounded,
+            tooltip: 'Lirik Lagu',
+            isActive: _showLyricsView,
+            onTap: () {
+              if (_showLyricsView) {
+                setState(() {
+                  _showLyricsView = false;
+                  _pendingInitialLyricSnap = false;
+                });
+              } else {
+                _openLyricsAndSnap(player);
+              }
+            },
+          ),
+          Container(width: 0.8, height: 16, color: dividerCol),
+        ],
+        // 0.5 Spotify-style Audio Output Switcher (TWS / Speaker HP / Headset / USB DAC)
+        ValueListenableBuilder<AudioOutputState>(
+          valueListenable: AudioOutputService.instance.state,
+          builder: (_, outState, __) {
+            final isExternal = outState.activeCategory != 'speaker';
+            return buildBarIcon(
+              icon: isExternal
+                  ? audioOutputCategoryIcon(outState.activeCategory)
+                  : Icons.speaker_group_rounded,
+              tooltip: 'Output: ${outState.activeDeviceName}',
+              isActive: isExternal,
+              onTap: () => showAudioOutputSheet(context),
+            );
+          },
+        ),
+        Container(width: 0.8, height: 16, color: dividerCol),
+        // 1. Audio Tools (EQ, Tempo & Pitch, Sleep Timer)
+        buildBarIcon(
+          icon: Icons.tune_rounded,
+          tooltip: 'Alat Audio',
+          isActive: hasActiveAudioTool,
+          badgeText: player.hasActiveSleepTimer
+              ? player.formattedRemainingSleepTime
+              : null,
+          onTap: () => _showAudioToolsSheet(
+            context: context,
+            player: player,
+            library: library,
+            theme: theme,
+            accent: accent,
+            song: song,
+          ),
+        ),
+        Container(width: 0.8, height: 16, color: dividerCol),
+        // 2. Direct One-Tap Offline Download
+        buildBarIcon(
+          icon: isDownloaded
+              ? Icons.download_done_rounded
+              : Icons.arrow_downward_rounded,
+          tooltip: isDownloaded ? 'Tersimpan Offline' : 'Unduh Offline',
+          isActive: isDownloaded || downloadProgress != null,
+          progress: downloadProgress,
+          onTap: () {
+            if (!isDownloaded && downloadProgress == null) {
+              HapticFeedback.lightImpact();
+              library.downloadSong(song, highQuality: true);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  duration: const Duration(seconds: 1),
+                  backgroundColor: accent,
+                  content: const Text(
+                    'Mengunduh lagu untuk offline...',
+                    style: TextStyle(
+                      color: Color(0xFF111111),
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
                 ),
-              Icon(
-                Icons.open_in_full_rounded,
-                color: theme.textMuted,
-                size: 12,
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          if (isLoading)
-            Text(
-              'Memuat lirik sinkron...',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: theme.textSecondary, fontSize: 12.5),
-            )
-          else if (lyrics == null || lyrics.lines.isEmpty)
-            Text(
-              '♪ Instrumental / Lirik belum tersedia ♪',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: theme.textMuted, fontSize: 12.5),
-            )
-          else
-            Builder(
-              builder: (context) {
-                final rawIdx = player.activeLyricIndex;
-                final isIntro = rawIdx < 0;
-                final idx = rawIdx.clamp(0, lyrics.lines.length - 1);
-                final activeLine = lyrics.lines[idx];
-                final nextLine = !isIntro && idx + 1 < lyrics.lines.length
-                    ? lyrics.lines[idx + 1]
-                    : null;
+              );
+            }
+          },
+        ),
+        Container(width: 0.8, height: 16, color: dividerCol),
+        // 3. Playback Queue
+        buildBarIcon(
+          icon: Icons.queue_music_rounded,
+          tooltip: 'Antrean',
+          badgeText: player.upcomingCount > 0 ? '${player.upcomingCount}' : null,
+          onTap: () => _showQueueBottomSheet(context, player),
+        ),
+      ],
+    );
 
-                return AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 220),
-                  transitionBuilder: (child, anim) =>
-                      FadeTransition(opacity: anim, child: child),
+    return Center(
+      child: isIpod
+          ? Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+              decoration: BoxDecoration(
+                color: theme.isLightCanvas
+                    ? Colors.white.withOpacity(0.72)
+                    : const Color(0xFF1C1F28).withOpacity(0.90),
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                  color: theme.isLightCanvas
+                      ? const Color(0xFFCBD5E1)
+                      : const Color(0xFF333846),
+                  width: 1.0,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(
+                      theme.isLightCanvas ? 0.08 : 0.35,
+                    ),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: barContent,
+            )
+          : LiquidGlassBox(
+              borderRadius: isBrutal ? 14 : 24,
+              tintOpacity: isBrutal ? 0.0 : 0.10,
+              rimIntensity: 0.42,
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+              child: barContent,
+            ),
+    );
+  }
+
+  void _showAudioToolsSheet({
+    required BuildContext context,
+    required PlayerProvider player,
+    required LibraryProvider library,
+    required ThemeProvider theme,
+    required Color accent,
+    required dynamic song,
+  }) {
+    player.refreshNetworkQuality();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Consumer3<PlayerProvider, LibraryProvider, ThemeProvider>(
+        builder: (_, p, lib, liveTheme, __) {
+          final isDl = lib.isDownloaded(song.videoId);
+          final dlProg = lib.activeDownloadProgress[song.videoId];
+          final isBrutal = liveTheme.isNeoBrutalism;
+          final isIpod = liveTheme.isClassicIpod;
+          final liveAccent = liveTheme.accentColor;
+          final activeTint = isIpod
+              ? const Color(0xFF2563EB)
+              : (liveTheme.isLightCanvas ? liveTheme.accentText : liveAccent);
+          final onActiveTint = activeTint.computeLuminance() > 0.45
+              ? const Color(0xFF111111)
+              : Colors.white;
+          final maxSheetH = MediaQuery.of(ctx).size.height * 0.86;
+          final bookmarks = p.bookmarksForSong(song.videoId);
+          final curPos = p.audioPlayer.position;
+          final hasAnyDsp = p.eqEnabled || p.stereoBalance.abs() >= 0.04;
+          final dspSummary = p.eqEnabled
+              ? p.selectedEqPresetName
+              : (p.stereoBalance.abs() >= 0.04 ? 'Balance L/R' : 'Mati');
+
+          Widget sectionCard({
+            required Widget child,
+            EdgeInsetsGeometry padding = const EdgeInsets.all(14),
+            bool highlighted = false,
+          }) {
+            if (isBrutal) {
+              return Container(
+                padding: padding,
+                decoration: BoxDecoration(
+                  color: highlighted
+                      ? accent.withOpacity(0.18)
+                      : theme.cardBgColor,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: theme.brutalBorderColor,
+                    width: 1.8,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: theme.brutalShadowColor,
+                      blurRadius: 0,
+                      offset: const Offset(2.5, 2.5),
+                    ),
+                  ],
+                ),
+                child: child,
+              );
+            }
+            if (isIpod) {
+              final isLightIpod = liveTheme.isLightCanvas;
+              return Container(
+                padding: padding,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: isLightIpod
+                        ? (highlighted
+                            ? const [Color(0xFFEBF3FF), Color(0xFFDCE8FC)]
+                            : const [Color(0xFFF8FAFC), Color(0xFFEAEFF4)])
+                        : (highlighted
+                            ? const [Color(0xFF1A2438), Color(0xFF131B2B)]
+                            : const [Color(0xFF1B1F2A), Color(0xFF13161F)]),
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: highlighted
+                        ? liveTheme.ipodAccent.withOpacity(0.48)
+                        : (isLightIpod
+                            ? const Color(0xFFC4CCD6)
+                            : liveTheme.ipodWheelBorder),
+                    width: 1.0,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(isLightIpod ? 0.045 : 0.24),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: child,
+              );
+            }
+            return LiquidGlassBox(
+              borderRadius: 20,
+              tintColor: highlighted ? accent : null,
+              tintOpacity: highlighted ? 0.14 : 0.06,
+              rimIntensity: highlighted ? 0.50 : 0.34,
+              padding: padding,
+              child: child,
+            );
+          }
+
+          Widget quickTile({
+            required IconData icon,
+            required String title,
+            required String status,
+            required bool active,
+            required VoidCallback onTap,
+          }) {
+            return Expanded(
+              child: IosSpringButton(
+                borderRadius: isBrutal ? 14 : (isIpod ? 14 : 18),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  onTap();
+                },
+                child: sectionCard(
+                  highlighted: active,
+                  padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
                   child: Column(
-                    key: ValueKey('preview_${rawIdx}_${player.showTranslation}'),
                     crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 30,
+                            height: 30,
+                            decoration: BoxDecoration(
+                              color: active
+                                  ? activeTint.withOpacity(0.20)
+                                  : theme.subtleFill,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Icon(
+                              icon,
+                              color: active ? activeTint : theme.textSecondary,
+                              size: 16.5,
+                            ),
+                          ),
+                          const Spacer(),
+                          Icon(
+                            Icons.arrow_forward_ios_rounded,
+                            color: theme.textMuted.withOpacity(0.55),
+                            size: 11,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 9),
                       Text(
-                        isIntro
-                            ? '•  •  •'
-                            : (activeLine.originalText.isEmpty ||
-                                    activeLine.originalText.contains('•')
-                                ? '•  •  •'
-                                : activeLine.originalText),
+                        title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: GoogleFonts.plusJakartaSans(
                           color: theme.textPrimary,
+                          fontSize: 13.0,
                           fontWeight: FontWeight.w800,
-                          fontSize: 14,
+                          letterSpacing: -0.2,
                         ),
                       ),
-                      if (!isIntro &&
-                          player.showTranslation &&
-                          lyrics.shouldShowTranslation &&
-                          activeLine.translatedIndoText != null &&
-                          activeLine.translatedIndoText!.isNotEmpty) ...[
-                        const SizedBox(height: 2),
+                      const SizedBox(height: 2),
+                      Text(
+                        status,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: active ? activeTint : theme.textMuted,
+                          fontSize: 11.2,
+                          fontWeight:
+                              active ? FontWeight.w800 : FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }
+
+          Widget proSwitchRow({
+            required IconData icon,
+            required String title,
+            required String subtitle,
+            required bool value,
+            required ValueChanged<bool> onChanged,
+          }) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+              child: Row(
+                children: [
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: value
+                          ? activeTint.withOpacity(0.18)
+                          : theme.subtleFill,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      icon,
+                      color: value ? activeTint : theme.textSecondary,
+                      size: 16.5,
+                    ),
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                         Text(
-                          activeLine.translatedIndoText!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.dmSans(
-                            color: theme.accentText,
-                            fontSize: 12,
-                            fontStyle: FontStyle.italic,
-                            fontWeight: FontWeight.w700,
+                          title,
+                          style: GoogleFonts.plusJakartaSans(
+                            color: theme.textPrimary,
+                            fontSize: 13.2,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
-                      ] else if (isIntro) ...[
-                        const SizedBox(height: 2),
                         Text(
-                          activeLine.originalText,
+                          subtitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.plusJakartaSans(
+                          style: TextStyle(
                             color: theme.textMuted,
+                            fontSize: 11.0,
                             fontWeight: FontWeight.w600,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ] else if (nextLine != null &&
-                          nextLine.originalText.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          nextLine.originalText,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.plusJakartaSans(
-                            color: theme.textMuted,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 12,
                           ),
                         ),
                       ],
+                    ),
+                  ),
+                  Transform.scale(
+                    scale: 0.86,
+                    child: Switch.adaptive(
+                      value: value,
+                      activeColor: activeTint,
+                      onChanged: (v) {
+                        HapticFeedback.selectionClick();
+                        onChanged(v);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxSheetH),
+            child: ZunifySheetContainer(
+              child: SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  physics: const BouncingScrollPhysics(),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 36,
+                          height: 4,
+                          margin: const EdgeInsets.only(bottom: 14),
+                          decoration: BoxDecoration(
+                            color: theme.dividerColor,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                      ),
+                      // Header + Live Audio Format Badge
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Alat Audio',
+                                style: GoogleFonts.plusJakartaSans(
+                                  color: theme.textPrimary,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: -0.35,
+                                ),
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: activeTint.withOpacity(
+                                  isBrutal ? 0.22 : 0.14,
+                                ),
+                                borderRadius: BorderRadius.circular(99),
+                                border: Border.all(
+                                  color: isBrutal
+                                      ? theme.brutalBorderColor
+                                      : activeTint.withOpacity(0.35),
+                                  width: isBrutal ? 1.4 : 0.9,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.high_quality_rounded,
+                                    color: activeTint,
+                                    size: 12.5,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    p.activeAudioFormatBadge,
+                                    style: TextStyle(
+                                      color: isBrutal
+                                          ? theme.textPrimary
+                                          : activeTint,
+                                      fontSize: 10.2,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 0.1,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+
+                      // 0) Live Audio Output Device Banner (Spotify-style TWS / Speaker HP Switcher)
+                      ValueListenableBuilder<AudioOutputState>(
+                        valueListenable: AudioOutputService.instance.state,
+                        builder: (_, outState, __) {
+                          final isExternal = outState.activeCategory != 'speaker';
+                          final liveTint = isIpod
+                              ? const Color(0xFF2563EB)
+                              : (isExternal
+                                  ? const Color(0xFF22C55E)
+                                  : activeTint);
+                          return IosSpringButton(
+                            borderRadius: isBrutal ? 14 : (isIpod ? 14 : 18),
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              showAudioOutputSheet(context);
+                            },
+                            child: sectionCard(
+                              highlighted: isExternal,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 13,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 32,
+                                    height: 32,
+                                    decoration: BoxDecoration(
+                                      color: liveTint.withOpacity(0.18),
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Icon(
+                                      isExternal
+                                          ? audioOutputCategoryIcon(
+                                              outState.activeCategory,
+                                            )
+                                          : Icons.speaker_group_rounded,
+                                      color: liveTint,
+                                      size: 17,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Output Audio',
+                                          style: TextStyle(
+                                            color: theme.textMuted,
+                                            fontSize: 10.4,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        Text(
+                                          outState.activeDeviceName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: GoogleFonts.plusJakartaSans(
+                                            color: theme.textPrimary,
+                                            fontSize: 13.2,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Text(
+                                    'Pindah',
+                                    style: TextStyle(
+                                      color: liveTint,
+                                      fontSize: 11.6,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    color: liveTint,
+                                    size: 17,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 10),
+
+                      // 1) 2x2 Quick Action Grid
+                      Row(
+                        children: [
+                          quickTile(
+                            icon: Icons.equalizer_rounded,
+                            title: 'Equalizer DSP',
+                            status: dspSummary,
+                            active: hasAnyDsp,
+                            onTap: () {
+                              p.refreshDspStatus();
+                              p.refreshSystemMonoAudio();
+                              Navigator.pop(ctx);
+                              showModalBottomSheet(
+                                context: context,
+                                isScrollControlled: true,
+                                backgroundColor: Colors.transparent,
+                                builder: (_) => const EqualizerSheet(),
+                              );
+                            },
+                          ),
+                          const SizedBox(width: 10),
+                          quickTile(
+                            icon: Icons.speed_rounded,
+                            title: 'Tempo & Pitch',
+                            status: p.hasCustomSpeedOrPitch
+                                ? p.speedPitchModeLabel
+                                : '1.0x Normal',
+                            active: p.hasCustomSpeedOrPitch,
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              _showSpeedPitchStudioSheet(context, p);
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          quickTile(
+                            icon: Icons.bedtime_outlined,
+                            title: 'Sleep Timer',
+                            status: p.hasActiveSleepTimer
+                                ? p.formattedRemainingSleepTime
+                                : 'Mati',
+                            active: p.hasActiveSleepTimer,
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              showModalBottomSheet(
+                                context: context,
+                                backgroundColor: Colors.transparent,
+                                builder: (_) => const SleepTimerSheet(),
+                              );
+                            },
+                          ),
+                          const SizedBox(width: 10),
+                          quickTile(
+                            icon: isDl
+                                ? Icons.download_done_rounded
+                                : Icons.arrow_downward_rounded,
+                            title: isDl ? 'Offline Siap' : 'Unduh Offline',
+                            status: dlProg != null
+                                ? 'Mengunduh ${(dlProg * 100).toStringAsFixed(0)}%'
+                                : (isDl ? 'Tersimpan' : 'Simpan Lagu'),
+                            active: isDl || dlProg != null,
+                            onTap: () {
+                              if (!isDl && dlProg == null) {
+                                lib.downloadSong(song, highQuality: true);
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+
+                      // 1.5) Quick Audio Quality Selector (Auto / Rendah / Standar / Tinggi / Lossless)
+                      sectionCard(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.high_quality_rounded,
+                                  color: activeTint,
+                                  size: 17,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Kualitas Streaming',
+                                    style: GoogleFonts.plusJakartaSans(
+                                      color: liveTheme.textPrimary,
+                                      fontSize: 13.4,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  p.audioQualityTier == 'auto'
+                                      ? p.autoQualitySummaryLabel
+                                      : p.activeQualityLabel,
+                                  style: TextStyle(
+                                    color: activeTint,
+                                    fontSize: 11.2,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 9),
+                            Row(
+                              children: [
+                                for (final opt in const [
+                                  ('auto', 'Auto'),
+                                  ('low', 'Rendah'),
+                                  ('standard', '128k'),
+                                  ('high', 'Tinggi'),
+                                  ('lossless', 'FLAC'),
+                                ])
+                                  Expanded(
+                                    child: Padding(
+                                      padding: EdgeInsets.only(
+                                        right: opt.$1 == 'lossless' ? 0 : 5,
+                                      ),
+                                      child: GestureDetector(
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          p.setAudioQualityTier(opt.$1);
+                                        },
+                                        child: AnimatedContainer(
+                                          duration: const Duration(
+                                            milliseconds: 160,
+                                          ),
+                                          height: 31,
+                                          alignment: Alignment.center,
+                                          decoration: BoxDecoration(
+                                            color: p.audioQualityTier == opt.$1
+                                                ? activeTint
+                                                : liveTheme.subtleFill,
+                                            borderRadius: BorderRadius.circular(
+                                              isBrutal ? 9 : 10,
+                                            ),
+                                            border: isBrutal &&
+                                                    p.audioQualityTier == opt.$1
+                                                ? Border.all(
+                                                    color: liveTheme
+                                                        .brutalBorderColor,
+                                                    width: 1.5,
+                                                  )
+                                                : null,
+                                          ),
+                                          child: Text(
+                                            opt.$2,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color:
+                                                  p.audioQualityTier == opt.$1
+                                                      ? onActiveTint
+                                                      : liveTheme.textSecondary,
+                                              fontSize: 11.0,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+
+                      // 2) Full-Width Automix Crossfade Card (Matches Settings: 0, 3, 4, 6, 8s)
+                      sectionCard(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.graphic_eq_rounded,
+                                  color: p.crossfadeSeconds > 0
+                                      ? activeTint
+                                      : theme.textSecondary,
+                                  size: 17,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Automix Crossfade',
+                                    style: GoogleFonts.plusJakartaSans(
+                                      color: theme.textPrimary,
+                                      fontSize: 13.4,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  p.crossfadeSeconds == 0
+                                      ? 'Mati'
+                                      : '${p.crossfadeSeconds} detik',
+                                  style: TextStyle(
+                                    color: p.crossfadeSeconds > 0
+                                        ? activeTint
+                                        : theme.textMuted,
+                                    fontSize: 11.8,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                for (final opt in const [
+                                  (0, 'Mati'),
+                                  (3, '3d'),
+                                  (4, '4d'),
+                                  (6, '6d'),
+                                  (8, '8d'),
+                                ])
+                                  Expanded(
+                                    child: Padding(
+                                      padding: EdgeInsets.only(
+                                        right: opt.$1 == 8 ? 0 : 6,
+                                      ),
+                                      child: GestureDetector(
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          p.setCrossfadeSeconds(opt.$1);
+                                        },
+                                        child: AnimatedContainer(
+                                          duration: const Duration(
+                                            milliseconds: 160,
+                                          ),
+                                          height: 32,
+                                          alignment: Alignment.center,
+                                          decoration: BoxDecoration(
+                                            color: p.crossfadeSeconds == opt.$1
+                                                ? activeTint
+                                                : theme.subtleFill,
+                                            borderRadius: BorderRadius.circular(
+                                              isBrutal ? 9 : 10,
+                                            ),
+                                            border: isBrutal &&
+                                                    p.crossfadeSeconds == opt.$1
+                                                ? Border.all(
+                                                    color:
+                                                        theme.brutalBorderColor,
+                                                    width: 1.5,
+                                                  )
+                                                : null,
+                                          ),
+                                          child: Text(
+                                            opt.$2,
+                                            style: TextStyle(
+                                              color:
+                                                  p.crossfadeSeconds == opt.$1
+                                                      ? (isIpod
+                                                          ? Colors.white
+                                                          : const Color(
+                                                              0xFF111111,
+                                                            ))
+                                                      : theme.textSecondary,
+                                              fontSize: 11.8,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+
+                      // 3) A-B Loop & Bookmark Detik Favorit Card
+                      sectionCard(
+                        highlighted: p.isAbLoopActive,
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.repeat_on_rounded,
+                                  color: p.hasAbLoopPointA
+                                      ? activeTint
+                                      : theme.textSecondary,
+                                  size: 17,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Loop A–B',
+                                    style: GoogleFonts.plusJakartaSans(
+                                      color: theme.textPrimary,
+                                      fontSize: 13.4,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                if (p.hasAbLoopPointA)
+                                  Text(
+                                    '${_formatDuration(p.abLoopStart!)} → ${p.abLoopEnd != null ? _formatDuration(p.abLoopEnd!) : "..."}',
+                                    style: TextStyle(
+                                      color: activeTint,
+                                      fontSize: 11.4,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 9),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: GestureDetector(
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      p.setAbLoopPointA();
+                                    },
+                                    child: Container(
+                                      height: 32,
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        color: p.abLoopStart != null
+                                            ? activeTint.withOpacity(0.18)
+                                            : theme.subtleFill,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: p.abLoopStart != null
+                                            ? Border.all(
+                                                color: activeTint.withOpacity(
+                                                  0.55,
+                                                ),
+                                              )
+                                            : null,
+                                      ),
+                                      child: Text(
+                                        p.abLoopStart != null
+                                            ? 'A • ${_formatDuration(p.abLoopStart!)}'
+                                            : 'Set Titik A',
+                                        style: TextStyle(
+                                          color: p.abLoopStart != null
+                                              ? activeTint
+                                              : theme.textPrimary,
+                                          fontSize: 11.6,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: GestureDetector(
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      p.setAbLoopPointB();
+                                    },
+                                    child: Container(
+                                      height: 32,
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        color: p.abLoopEnd != null
+                                            ? activeTint
+                                            : theme.subtleFill,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Text(
+                                        p.abLoopEnd != null
+                                            ? 'B • ${_formatDuration(p.abLoopEnd!)}'
+                                            : 'Set Titik B',
+                                        style: TextStyle(
+                                          color: p.abLoopEnd != null
+                                              ? (isIpod
+                                                  ? Colors.white
+                                                  : const Color(0xFF111111))
+                                              : theme.textPrimary,
+                                          fontSize: 11.6,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                if (p.hasAbLoopPointA) ...[
+                                  const SizedBox(width: 8),
+                                  GestureDetector(
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      p.clearAbLoop();
+                                    },
+                                    child: Container(
+                                      height: 32,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        color: theme.subtleFill,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Icon(
+                                        Icons.close_rounded,
+                                        size: 16,
+                                        color: theme.textSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              child: Divider(
+                                height: 1,
+                                thickness: 0.7,
+                                color: theme.dividerColor,
+                              ),
+                            ),
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.bookmark_rounded,
+                                  color: bookmarks.isNotEmpty
+                                      ? activeTint
+                                      : theme.textSecondary,
+                                  size: 16.5,
+                                ),
+                                const SizedBox(width: 7),
+                                Expanded(
+                                  child: Text(
+                                    'Bookmark Detik Favorit',
+                                    style: GoogleFonts.plusJakartaSans(
+                                      color: theme.textPrimary,
+                                      fontSize: 13.0,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                GestureDetector(
+                                  onTap: () async {
+                                    HapticFeedback.lightImpact();
+                                    await p.addBookmarkForCurrentSong();
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: activeTint.withOpacity(0.16),
+                                      borderRadius: BorderRadius.circular(99),
+                                      border: Border.all(
+                                        color: activeTint.withOpacity(0.35),
+                                        width: 0.9,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      '+ Tandai ${_formatDuration(curPos)}',
+                                      style: TextStyle(
+                                        color: activeTint,
+                                        fontSize: 11.2,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (bookmarks.isNotEmpty) ...[
+                              const SizedBox(height: 9),
+                              Wrap(
+                                spacing: 7,
+                                runSpacing: 7,
+                                children: bookmarks.map((ms) {
+                                  return Container(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      9,
+                                      4,
+                                      5,
+                                      4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: theme.subtleFill,
+                                      borderRadius: BorderRadius.circular(99),
+                                      border: Border.all(
+                                        color: theme.dividerColor,
+                                        width: 0.8,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        GestureDetector(
+                                          onTap: () {
+                                            HapticFeedback.selectionClick();
+                                            p.seekTo(
+                                              Duration(milliseconds: ms),
+                                            );
+                                            Navigator.pop(ctx);
+                                          },
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.play_arrow_rounded,
+                                                size: 13,
+                                                color: activeTint,
+                                              ),
+                                              const SizedBox(width: 2),
+                                              Text(
+                                                _formatDuration(
+                                                  Duration(milliseconds: ms),
+                                                ),
+                                                style: TextStyle(
+                                                  color: theme.textPrimary,
+                                                  fontSize: 11.4,
+                                                  fontWeight: FontWeight.w800,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        GestureDetector(
+                                          onTap: () {
+                                            HapticFeedback.selectionClick();
+                                            p.removeBookmark(song.videoId, ms);
+                                          },
+                                          child: Icon(
+                                            Icons.close_rounded,
+                                            size: 13,
+                                            color: theme.textMuted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+
+                      // 4) Audio Pro Quick Switches
+                      sectionCard(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            proSwitchRow(
+                              icon: Icons.fast_forward_rounded,
+                              title: 'Skip Silence',
+                              subtitle: 'Lewati jeda hening otomatis',
+                              value: p.skipSilenceEnabled,
+                              onChanged: (v) => p.setSkipSilenceEnabled(v),
+                            ),
+                            Divider(
+                              height: 1,
+                              thickness: 0.6,
+                              indent: 54,
+                              color: theme.dividerColor,
+                            ),
+                            proSwitchRow(
+                              icon: Icons.volume_up_rounded,
+                              title: 'Normalisasi Volume',
+                              subtitle: 'Samakan keras suara antar lagu',
+                              value: p.loudnessNormEnabled,
+                              onChanged: (v) => p.setLoudnessNormEnabled(v),
+                            ),
+                            Divider(
+                              height: 1,
+                              thickness: 0.6,
+                              indent: 54,
+                              color: theme.dividerColor,
+                            ),
+                            proSwitchRow(
+                              icon: Icons.waves_rounded,
+                              title: 'Waveform Seekbar',
+                              subtitle: 'Tampilkan gelombang dinamis di player',
+                              value: p.waveformSeekbarEnabled,
+                              onChanged: (v) => p.setWaveformSeekbarEnabled(v),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
-                );
-              },
+                ),
+              ),
             ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -1108,7 +2981,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     ThemeProvider theme,
     Color accent,
   ) {
-    final isBrutal = theme.isNeoBrutalism;
     final SyncedLyrics? lyrics = player.currentLyrics;
     if (player.isLoadingLyrics) {
       return Center(
@@ -1125,11 +2997,56 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         ),
       );
     }
-    if (lyrics == null || lyrics.lines.isEmpty) {
+    if (lyrics == null ||
+        lyrics.lines.isEmpty ||
+        (lyrics.lines.length == 1 && lyrics.sourceName == 'Instrumental')) {
       return Center(
-        child: Text(
-          '♪ Instrumental / Lirik belum tersedia ♪',
-          style: TextStyle(color: theme.textMuted, fontSize: 15),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.music_note_rounded,
+                size: 38,
+                color: theme.textMuted.withOpacity(0.65),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Lirik belum ditemukan untuk lagu ini',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.plusJakartaSans(
+                  color: theme.textSecondary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                'Mungkin instrumental atau koneksi tadi sempat terputus.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: theme.textMuted,
+                  fontSize: 12.2,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 16),
+              IosGlassPillButton(
+                icon: Icons.refresh_rounded,
+                label: 'Muat Ulang Lirik',
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                activeColor: accent,
+                isActive: true,
+                fontSize: 12.4,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  player.retryLoadLyrics();
+                },
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -1137,141 +3054,18 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     return Column(
       key: const ValueKey('bitchord_lyrics_view'),
       children: [
-        // Uniform 32px Lyrics Toolbar
-        Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                if (lyrics.shouldShowTranslation) ...[
-                  IosGlassPillButton(
-                    icon: Icons.translate_rounded,
-                    label: player.isTranslatingLyrics
-                        ? 'Proses...'
-                        : 'Terjemahkan',
-                    height: 32,
-                    padding: const EdgeInsets.symmetric(horizontal: 11),
-                    activeColor: accent,
-                    isActive: player.showTranslation,
-                    fontSize: 11.2,
-                    onTap: () => player.toggleTranslationDisplay(),
-                  ),
-                  const SizedBox(width: 6),
-                ],
+        // Zero clutter above lyrics! Controls moved cleanly to bottom bar & iPod status bar.
 
-                // Sumber Lirik Switcher Pill
-                IosGlassPillButton(
-                  icon: Icons.cloud_done_rounded,
-                  label: lyrics.sourceName.replaceAll(' Synced', ''),
-                  height: 32,
-                  padding: const EdgeInsets.symmetric(horizontal: 11),
-                  activeColor: accent,
-                  fontSize: 11.2,
-                  onTap: () => _showLyricsProviderSheet(context, player),
-                ),
-                const SizedBox(width: 6),
-
-                // 1-Tap Lyric Alignment Toggle
-                IosGlassIconButton(
-                  icon: theme.lyricsCenterAligned
-                      ? Icons.format_align_center_rounded
-                      : Icons.format_align_left_rounded,
-                  size: 32,
-                  iconSize: 15,
-                  activeColor: accent,
-                  isActive: theme.lyricsCenterAligned,
-                  onTap: () =>
-                      theme.setLyricsCenterAligned(!theme.lyricsCenterAligned),
-                ),
-                const SizedBox(width: 6),
-
-                // Sync Offset Pill (-0.25s / +0.25s)
-                LiquidGlassBox(
-                  height: 32,
-                  borderRadius: 16,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  tintOpacity: 0.08,
-                  rimIntensity: 0.30,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IosSpringButton(
-                        scaleDown: 0.84,
-                        borderRadius: 10,
-                        onTap: () => player.adjustLyricsOffset(-250),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 4,
-                          ),
-                          child: Text(
-                            '-0.25s',
-                            style: TextStyle(
-                              color: theme.textSecondary,
-                              fontSize: 10.8,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                      IosSpringButton(
-                        scaleDown: 0.84,
-                        borderRadius: 10,
-                        onTap: () => player.resetLyricsOffset(),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 4,
-                          ),
-                          child: Text(
-                            '${(player.lyricsOffsetMs / 1000).toStringAsFixed(2)}s',
-                            style: TextStyle(
-                              color: player.lyricsOffsetMs == 0
-                                  ? theme.textMuted
-                                  : theme.accentText,
-                              fontSize: 10.8,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ),
-                      IosSpringButton(
-                        scaleDown: 0.84,
-                        borderRadius: 10,
-                        onTap: () => player.adjustLyricsOffset(250),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 4,
-                          ),
-                          child: Text(
-                            '+0.25s',
-                            style: TextStyle(
-                              color: theme.textSecondary,
-                              fontSize: 10.8,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-
-        // Synced Lyrics Viewport
+        // Synced Lyrics Viewport (Clean single-column Apple Music / Spotify layout)
         Expanded(
+          key: _lyricsViewportKey,
           child: LayoutBuilder(
             builder: (context, constraints) {
               _lyricsViewportHeight = constraints.maxHeight;
-              const double topSafePad = 68.0;
+              final double viewportW = constraints.maxWidth;
+              const double topSafePad = 56.0;
               final double bottomSafePad =
-                  (constraints.maxHeight * 0.58).clamp(140.0, 260.0);
+                  (constraints.maxHeight * 0.56).clamp(140.0, 260.0);
               final activeIdx = player.activeLyricIndex < 0
                   ? 0
                   : player.activeLyricIndex.clamp(0, lyrics.lines.length - 1);
@@ -1300,10 +3094,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                             final double itemOpacity = isActive
                                 ? 1.0
                                 : (distance == 1
-                                    ? 0.52
+                                    ? 0.50
                                     : (distance == 2
-                                        ? 0.30
-                                        : (isPassed ? 0.18 : 0.22)));
+                                        ? 0.28
+                                        : (isPassed ? 0.16 : 0.20)));
 
                             final isInterlude = line.originalText.isEmpty ||
                                 line.originalText.contains('•');
@@ -1312,13 +3106,25 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                     ? lyrics.lines[index + 1].timestamp
                                     : player.duration;
 
+                            final bool isCenterLine = theme.lyricsCenterAligned;
+                            final Alignment scaleAnchor = isCenterLine
+                                ? Alignment.center
+                                : Alignment.centerLeft;
+
+                            final double safeViewportW =
+                                math.max(80.0, viewportW);
+                            final double minLineW =
+                                math.min(180.0, safeViewportW);
+                            final double maxLineWidth =
+                                (safeViewportW - 20).clamp(minLineW, safeViewportW);
+
                             final Widget lineBody = isInterlude
                                 ? _buildInterludeIndicator(
                                     isActive: isActive,
                                     inactiveOpacity: itemOpacity,
                                     theme: theme,
                                     accent: accent,
-                                    centerAligned: theme.lyricsCenterAligned,
+                                    centerAligned: isCenterLine,
                                     lineTimestamp: line.timestamp,
                                     nextTimestamp: nextTimestamp,
                                   )
@@ -1326,37 +3132,46 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                     isActive: isActive,
                                     inactiveOpacity: itemOpacity,
                                     line: line,
+                                    romanizedText: (player.showRomanization &&
+                                            lyrics.hasNonLatinScript)
+                                        ? line.romanizedText
+                                        : null,
                                     translatedText: (player.showTranslation &&
                                             lyrics.shouldShowTranslation)
                                         ? line.translatedIndoText
                                         : null,
                                     theme: theme,
                                     accent: accent,
-                                    centerAligned: theme.lyricsCenterAligned,
+                                    centerAligned: isCenterLine,
+                                    maxWidth: maxLineWidth,
                                     fontScale: theme.lyricsFontScale,
                                     nextTimestamp: nextTimestamp,
                                   );
 
-                            // Same-RGB fade base prevents dark/black RGB interpolation ("hitam2")
-                            // and constant border width prevents layout height jumps on scroll.
-                            final Color activeCardBase = isBrutal
-                                ? Color.lerp(theme.cardBgColor, accent, 0.34)!
-                                : Colors.white;
-                            final Color cardFill = activeCardBase.withOpacity(
-                              isActive ? (isBrutal ? 1.0 : 0.08) : 0.0,
-                            );
-                            final Color borderBase = isBrutal
-                                ? Color.lerp(
-                                    accent,
-                                    theme.brutalBorderColor,
-                                    0.55,
-                                  )!
-                                : Colors.white;
-                            final Color borderColor = borderBase.withOpacity(
-                              isActive ? (isBrutal ? 0.90 : 0.14) : 0.0,
+                            // CRITICAL: Active scale is 1.00 (NEVER > 1.0!) so text NEVER clips past screen edges!
+                            // Lightweight typography depth via scale + opacity (avoids ~50 stacked GPU blur saveLayers)
+                            final Widget lyricContentWidget = Align(
+                              alignment: scaleAnchor,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(maxWidth: maxLineWidth),
+                                child: AnimatedScale(
+                                  scale: isActive
+                                      ? 1.00
+                                      : (distance == 1 ? 0.94 : 0.90),
+                                  alignment: scaleAnchor,
+                                  duration: theme.animDuration(240),
+                                  curve: Curves.easeOutCubic,
+                                  child: lineBody,
+                                ),
+                              ),
                             );
 
+                            final itemKey = _lyricItemKeys.putIfAbsent(
+                              index,
+                              () => GlobalKey(),
+                            );
                             return _MeasuredLyricItem(
+                              key: itemKey,
                               index: index,
                               onHeightMeasured: (idx, h) {
                                 final prev = _lineHeights[idx];
@@ -1364,43 +3179,18 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                                   _lineHeights[idx] = h;
                                 }
                               },
-                              child: IosSpringButton(
-                                scaleDown: 0.96,
-                                borderRadius: isBrutal ? 13 : 18,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
                                 onTap: () {
                                   setState(() => _userScrollingLyrics = false);
                                   player.seekTo(line.timestamp);
                                 },
-                                child: AnimatedContainer(
-                                  duration: theme.animDuration(260),
-                                  curve: Curves.easeOutCubic,
-                                  margin:
-                                      const EdgeInsets.symmetric(vertical: 3),
+                                child: Padding(
                                   padding: const EdgeInsets.symmetric(
-                                    vertical: 11,
-                                    horizontal: 14,
+                                    vertical: 13,
+                                    horizontal: 10,
                                   ),
-                                  decoration: BoxDecoration(
-                                    color: cardFill,
-                                    borderRadius: BorderRadius.circular(
-                                      isBrutal ? 13 : 18,
-                                    ),
-                                    border: Border.all(
-                                      color: borderColor,
-                                      width: isBrutal ? 1.6 : 1.0,
-                                    ),
-                                  ),
-                                  child: AnimatedScale(
-                                    scale: isActive
-                                        ? 1.0
-                                        : (distance == 1 ? 0.96 : 0.93),
-                                    alignment: theme.lyricsCenterAligned
-                                        ? Alignment.center
-                                        : Alignment.centerLeft,
-                                    duration: theme.animDuration(280),
-                                    curve: Curves.easeOutCubic,
-                                    child: lineBody,
-                                  ),
+                                  child: lyricContentWidget,
                                 ),
                               ),
                             );
@@ -1409,65 +3199,23 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                       ),
                     );
 
-              final Color paperBg = theme.scaffoldBgColor;
-
               return Stack(
                 children: [
-                  if (isBrutal)
-                    lyricsScroll
-                  else
-                    ShaderMask(
-                      shaderCallback: (rect) => const LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.transparent,
-                          Colors.white,
-                          Colors.white,
-                          Colors.transparent,
-                        ],
-                        stops: [0.0, 0.06, 0.88, 1.0],
-                      ).createShader(rect),
-                      blendMode: BlendMode.dstIn,
-                      child: lyricsScroll,
-                    ),
-
-                  if (isBrutal) ...[
-                    Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      height: 30,
-                      child: IgnorePointer(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [paperBg, paperBg.withOpacity(0.0)],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      bottom: 0,
-                      left: 0,
-                      right: 0,
-                      height: 52,
-                      child: IgnorePointer(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.bottomCenter,
-                              end: Alignment.topCenter,
-                              colors: [paperBg, paperBg.withOpacity(0.0)],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+                  ShaderMask(
+                    shaderCallback: (rect) => const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.transparent,
+                        Colors.white,
+                        Colors.white,
+                        Colors.transparent,
+                      ],
+                      stops: [0.0, 0.06, 0.88, 1.0],
+                    ).createShader(rect),
+                    blendMode: BlendMode.dstIn,
+                    child: lyricsScroll,
+                  ),
 
                   // "Ikuti Lirik" button when user scrolls manually
                   if (_userScrollingLyrics)
@@ -1669,30 +3417,43 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     required bool isActive,
     required double inactiveOpacity,
     required LyricLine line,
+    required String? romanizedText,
     required String? translatedText,
     required ThemeProvider theme,
     required Color accent,
     required bool centerAligned,
+    required double maxWidth,
     required double fontScale,
     required Duration nextTimestamp,
   }) {
-    final displayText = line.originalText;
     final words = line.words;
     final fgColor = theme.textPrimary;
-    final unsungColor = fgColor.withOpacity(0.36);
+    final unsungColor = fgColor.withOpacity(theme.isLightCanvas ? 0.28 : 0.34);
 
     final baseStyle = GoogleFonts.plusJakartaSans(
       color: fgColor,
-      fontSize: 23.0 * fontScale,
+      fontSize: 26.0 * fontScale,
       fontWeight: FontWeight.w800,
-      height: 1.30,
-      letterSpacing: -0.45,
+      height: 1.24,
+      letterSpacing: -0.60,
     );
+
     final crossAlign =
         centerAligned ? CrossAxisAlignment.center : CrossAxisAlignment.start;
     final wrapAlign =
         centerAligned ? WrapAlignment.center : WrapAlignment.start;
     final textAlign = centerAligned ? TextAlign.center : TextAlign.left;
+
+    Widget buildWordSafeText(String txt, TextStyle style) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: Text(
+          txt,
+          style: style,
+          softWrap: true,
+        ),
+      );
+    }
 
     if (!isActive) {
       final dimmedStyle = baseStyle.copyWith(
@@ -1705,28 +3466,39 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         child: Column(
           crossAxisAlignment: crossAlign,
           children: [
-            if (words.isNotEmpty)
-              Wrap(
-                alignment: wrapAlign,
-                spacing: 6.0,
-                runSpacing: 4,
-                children: words.map((w) => Text(w.text)).toList(),
-              )
-            else
-              Text(displayText, textAlign: textAlign),
+            Text(
+              line.originalText,
+              textAlign: textAlign,
+              softWrap: true,
+            ),
+            if (romanizedText != null && romanizedText.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                romanizedText,
+                textAlign: textAlign,
+                softWrap: true,
+                style: GoogleFonts.plusJakartaSans(
+                  color: (theme.isLightCanvas ? theme.accentText : accent)
+                      .withOpacity((inactiveOpacity * 0.90).clamp(0.14, 0.72)),
+                  fontSize: 13.5 * fontScale,
+                  fontWeight: FontWeight.w700,
+                  height: 1.28,
+                ),
+              ),
+            ],
             if (translatedText != null && translatedText.isNotEmpty) ...[
-              const SizedBox(height: 5),
+              const SizedBox(height: 6),
               Text(
                 translatedText,
                 textAlign: textAlign,
-                style: GoogleFonts.dmSans(
+                softWrap: true,
+                style: GoogleFonts.plusJakartaSans(
                   color: theme.textSecondary.withOpacity(
-                    (inactiveOpacity * 1.15).clamp(0.18, 0.90),
+                    (inactiveOpacity * 0.92).clamp(0.14, 0.62),
                   ),
-                  fontSize: 14.2 * fontScale,
-                  fontStyle: FontStyle.italic,
-                  fontWeight: FontWeight.w600,
-                  height: 1.28,
+                  fontSize: 14.0 * fontScale,
+                  fontWeight: FontWeight.w500,
+                  height: 1.3,
                 ),
               ),
             ],
@@ -1744,76 +3516,105 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             if (words.isNotEmpty)
               Wrap(
                 alignment: wrapAlign,
-                spacing: 6.0,
+                spacing: 5.5,
                 runSpacing: 4,
                 children: words.map((w) {
                   final span = (w.endMs - w.startMs).clamp(60, 15000);
                   final wProg = ((curMs - w.startMs) / span).clamp(0.0, 1.0);
+                  final liftDy =
+                      (wProg > 0.02 && wProg < 0.98) ? -1.4 * math.sin(wProg * math.pi) : 0.0;
 
                   final activeWordStyle = baseStyle.copyWith(
                     shadows: (!theme.isLightCanvas && wProg > 0.05)
                         ? [
                             Shadow(
-                              color: accent.withOpacity(0.62 * wProg),
-                              blurRadius: 16,
+                              color: accent.withOpacity(0.56 * wProg),
+                              blurRadius: 15,
                             ),
                           ]
                         : null,
                   );
 
+                  Widget wordWidget;
                   if (wProg >= 0.99) {
-                    return Text(w.text, style: activeWordStyle);
-                  }
-                  if (wProg <= 0.01) {
-                    return Text(
+                    wordWidget = buildWordSafeText(w.text, activeWordStyle);
+                  } else if (wProg <= 0.01) {
+                    wordWidget = buildWordSafeText(
                       w.text,
-                      style: baseStyle.copyWith(color: unsungColor),
+                      baseStyle.copyWith(color: unsungColor),
+                    );
+                  } else {
+                    wordWidget = ShaderMask(
+                      shaderCallback: (rect) => LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        colors: [fgColor, unsungColor],
+                        stops: [
+                          wProg.clamp(0.0, 1.0),
+                          (wProg + 0.20).clamp(0.0, 1.0),
+                        ],
+                      ).createShader(rect),
+                      blendMode: BlendMode.srcIn,
+                      child: buildWordSafeText(w.text, activeWordStyle),
                     );
                   }
-                  return ShaderMask(
-                    shaderCallback: (rect) => LinearGradient(
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                      colors: [
-                        fgColor,
-                        unsungColor,
-                      ],
-                      stops: [
-                        wProg.clamp(0.0, 1.0),
-                        (wProg + 0.22).clamp(0.0, 1.0),
-                      ],
-                    ).createShader(rect),
-                    blendMode: BlendMode.srcIn,
-                    child: Text(w.text, style: activeWordStyle),
+
+                  if (liftDy == 0.0) return wordWidget;
+                  return Transform.translate(
+                    offset: Offset(0, liftDy),
+                    child: wordWidget,
                   );
                 }).toList(),
               )
             else
               Text(
-                displayText,
+                line.originalText,
                 textAlign: textAlign,
+                softWrap: true,
                 style: baseStyle.copyWith(
                   shadows: !theme.isLightCanvas
                       ? [
                           Shadow(
-                            color: accent.withOpacity(0.50),
-                            blurRadius: 16,
+                            color: accent.withOpacity(0.45),
+                            blurRadius: 14,
                           ),
                         ]
                       : null,
                 ),
               ),
-            if (translatedText != null && translatedText.isNotEmpty) ...[
+
+            if (romanizedText != null && romanizedText.isNotEmpty) ...[
               const SizedBox(height: 6),
+              Text(
+                romanizedText,
+                textAlign: textAlign,
+                softWrap: true,
+                style: GoogleFonts.plusJakartaSans(
+                  color: theme.isLightCanvas
+                      ? theme.accentText
+                      : Color.lerp(accent, Colors.white, 0.35),
+                  fontSize: 15.0 * fontScale,
+                  fontWeight: FontWeight.w700,
+                  height: 1.30,
+                  letterSpacing: -0.1,
+                ),
+              ),
+            ],
+
+            if (translatedText != null && translatedText.isNotEmpty) ...[
+              const SizedBox(height: 8),
               Text(
                 translatedText,
                 textAlign: textAlign,
-                style: GoogleFonts.dmSans(
-                  color: theme.accentText,
-                  fontSize: 14.5 * fontScale,
-                  fontStyle: FontStyle.italic,
-                  fontWeight: FontWeight.w700,
-                  height: 1.3,
+                softWrap: true,
+                style: GoogleFonts.plusJakartaSans(
+                  color: theme.isLightCanvas
+                      ? const Color(0xFF4B5563)
+                      : Colors.white.withOpacity(0.74),
+                  fontSize: 14.8 * fontScale,
+                  fontWeight: FontWeight.w600,
+                  height: 1.32,
+                  letterSpacing: -0.15,
                 ),
               ),
             ],
@@ -1834,12 +3635,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     required Duration nextTimestamp,
   }) {
     final fgColor = theme.textPrimary;
+    final rowAlign =
+        centerAligned ? MainAxisAlignment.center : MainAxisAlignment.start;
     if (!isActive) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(
-          mainAxisAlignment:
-              centerAligned ? MainAxisAlignment.center : MainAxisAlignment.start,
+          mainAxisAlignment: rowAlign,
           mainAxisSize: centerAligned ? MainAxisSize.max : MainAxisSize.min,
           children: List.generate(3, (i) {
             return Container(
@@ -1873,9 +3675,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Row(
-            mainAxisAlignment: centerAligned
-                ? MainAxisAlignment.center
-                : MainAxisAlignment.start,
+            mainAxisAlignment: rowAlign,
             mainAxisSize: centerAligned ? MainAxisSize.max : MainAxisSize.min,
             children: List.generate(3, (i) {
               final segStart = i / 3.0;
@@ -2194,147 +3994,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           },
         );
       },
-    );
-  }
-
-  Widget _modePillButton({
-    required String label,
-    required bool selected,
-    required ThemeProvider theme,
-    required Color accent,
-    required VoidCallback onTap,
-  }) {
-    final isBrutal = theme.isNeoBrutalism;
-    return IosSpringButton(
-      scaleDown: 0.88,
-      borderRadius: isBrutal ? 9 : 16,
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        height: 32,
-        padding: const EdgeInsets.symmetric(horizontal: 18),
-        alignment: Alignment.center,
-        decoration: isBrutal
-            ? BoxDecoration(
-                color: selected ? accent : Colors.transparent,
-                borderRadius: BorderRadius.circular(8),
-                border: selected
-                    ? Border.all(color: theme.brutalBorderColor, width: 1.8)
-                    : null,
-              )
-            : BoxDecoration(
-                gradient: selected
-                    ? LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          Colors.white.withOpacity(0.24),
-                          accent.withOpacity(0.26),
-                        ],
-                      )
-                    : null,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: selected
-                      ? Colors.white.withOpacity(0.36)
-                      : Colors.transparent,
-                  width: 0.95,
-                ),
-              ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: selected
-                ? (isBrutal ? const Color(0xFF111111) : Colors.white)
-                : theme.textSecondary,
-            fontSize: 12,
-            fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-            height: 1.1,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _dockIcon({
-    required IconData icon,
-    required String label,
-    required bool active,
-    required ThemeProvider theme,
-    required Color accent,
-    required VoidCallback onTap,
-    String? badgeText,
-  }) {
-    final isBrutal = theme.isNeoBrutalism;
-    final activeFg = theme.accentText;
-    return IosSpringButton(
-      scaleDown: 0.84,
-      borderRadius: 16,
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Stack(
-              clipBehavior: Clip.none,
-              children: [
-                AnimatedScale(
-                  scale: active ? 1.08 : 1.0,
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOutBack,
-                  child: Icon(
-                    icon,
-                    color: active ? activeFg : theme.textSecondary,
-                    size: 20,
-                  ),
-                ),
-                if (badgeText != null)
-                  Positioned(
-                    right: -10,
-                    top: -4,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4.5,
-                        vertical: 1,
-                      ),
-                      decoration: BoxDecoration(
-                        color: accent,
-                        borderRadius: BorderRadius.circular(8),
-                        border: isBrutal
-                            ? Border.all(
-                                color: theme.brutalBorderColor,
-                                width: 1.2,
-                              )
-                            : null,
-                      ),
-                      child: Text(
-                        badgeText,
-                        style: const TextStyle(
-                          color: Color(0xFF111111),
-                          fontSize: 8.5,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: active ? activeFg : theme.textMuted,
-                fontSize: 10,
-                fontWeight: active ? FontWeight.w800 : FontWeight.w700,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 
@@ -2703,6 +4362,7 @@ class _MeasuredLyricItem extends StatefulWidget {
   final Widget child;
 
   const _MeasuredLyricItem({
+    super.key,
     required this.index,
     required this.onHeightMeasured,
     required this.child,
@@ -2723,5 +4383,291 @@ class _MeasuredLyricItemState extends State<_MeasuredLyricItem> {
       }
     });
     return widget.child;
+  }
+}
+
+/// Lightweight, 60fps Dynamic Waveform Seekbar with A-B Loop highlight & Bookmark pins.
+class _DynamicWaveformSeekbar extends StatefulWidget {
+  final String seedKey;
+  final double progress;
+  final bool isPlaying;
+  final bool isDragging;
+  final Color accent;
+  final bool isBrutal;
+  final Color brutalBorder;
+  final double? abStartFrac;
+  final double? abEndFrac;
+  final List<double> bookmarkFracs;
+
+  const _DynamicWaveformSeekbar({
+    required this.seedKey,
+    required this.progress,
+    required this.isPlaying,
+    required this.isDragging,
+    required this.accent,
+    required this.isBrutal,
+    required this.brutalBorder,
+    this.abStartFrac,
+    this.abEndFrac,
+    this.bookmarkFracs = const [],
+  });
+
+  @override
+  State<_DynamicWaveformSeekbar> createState() =>
+      _DynamicWaveformSeekbarState();
+}
+
+class _DynamicWaveformSeekbarState extends State<_DynamicWaveformSeekbar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late List<double> _barEnvelope;
+  String _cachedSeed = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    );
+    _rebuildEnvelope();
+    if (widget.isPlaying) _controller.repeat();
+  }
+
+  void _rebuildEnvelope() {
+    _cachedSeed = widget.seedKey;
+    final rng = math.Random(widget.seedKey.hashCode ^ 0x5A3F19);
+    const barCount = 44;
+    _barEnvelope = List<double>.generate(barCount, (i) {
+      final t = i / (barCount - 1);
+      // Natural musical contour (quiet intro/outro, energetic chorus swells)
+      final contour = 0.42 +
+          0.34 * math.sin(t * math.pi) +
+          0.16 * math.sin(t * math.pi * 4.0 + 0.6).abs();
+      final jitter = 0.65 + rng.nextDouble() * 0.55;
+      return (contour * jitter).clamp(0.18, 1.0);
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _DynamicWaveformSeekbar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.seedKey != _cachedSeed) {
+      _rebuildEnvelope();
+    }
+    if (widget.isPlaying && !_controller.isAnimating) {
+      _controller.repeat();
+    } else if (!widget.isPlaying && _controller.isAnimating) {
+      _controller.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (_, __) {
+        return SizedBox(
+          height: widget.isDragging ? 34 : 28,
+          width: double.infinity,
+          child: CustomPaint(
+            painter: _DynamicWaveformPainter(
+              envelope: _barEnvelope,
+              progress: widget.progress,
+              phase: _controller.value,
+              isPlaying: widget.isPlaying,
+              isDragging: widget.isDragging,
+              accent: widget.accent,
+              isBrutal: widget.isBrutal,
+              brutalBorder: widget.brutalBorder,
+              abStartFrac: widget.abStartFrac,
+              abEndFrac: widget.abEndFrac,
+              bookmarkFracs: widget.bookmarkFracs,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _DynamicWaveformPainter extends CustomPainter {
+  final List<double> envelope;
+  final double progress;
+  final double phase;
+  final bool isPlaying;
+  final bool isDragging;
+  final Color accent;
+  final bool isBrutal;
+  final Color brutalBorder;
+  final double? abStartFrac;
+  final double? abEndFrac;
+  final List<double> bookmarkFracs;
+
+  _DynamicWaveformPainter({
+    required this.envelope,
+    required this.progress,
+    required this.phase,
+    required this.isPlaying,
+    required this.isDragging,
+    required this.accent,
+    required this.isBrutal,
+    required this.brutalBorder,
+    this.abStartFrac,
+    this.abEndFrac,
+    required this.bookmarkFracs,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (envelope.isEmpty || size.width <= 0 || size.height <= 0) return;
+
+    final centerY = size.height * 0.5;
+    final count = envelope.length;
+    final slotW = size.width / count;
+    final barW = (slotW * 0.54).clamp(2.2, 4.2);
+
+    // 1. Optional A-B Loop Range Highlight Backdrop
+    if (abStartFrac != null) {
+      final ax = abStartFrac! * size.width;
+      if (abEndFrac != null) {
+        final bx = abEndFrac! * size.width;
+        final rect = RRect.fromRectAndRadius(
+          Rect.fromLTRB(
+            math.min(ax, bx),
+            1,
+            math.max(ax, bx),
+            size.height - 1,
+          ),
+          const Radius.circular(6),
+        );
+        canvas.drawRRect(
+          rect,
+          Paint()..color = accent.withOpacity(isBrutal ? 0.22 : 0.16),
+        );
+        final edgePaint = Paint()
+          ..color = accent
+          ..strokeWidth = 1.6;
+        canvas.drawLine(Offset(ax, 1), Offset(ax, size.height - 1), edgePaint);
+        canvas.drawLine(Offset(bx, 1), Offset(bx, size.height - 1), edgePaint);
+      } else {
+        canvas.drawLine(
+          Offset(ax, 1),
+          Offset(ax, size.height - 1),
+          Paint()
+            ..color = accent
+            ..strokeWidth = 1.8,
+        );
+      }
+    }
+
+    // 2. Waveform Bars
+    final activePaint = Paint()
+      ..style = PaintingStyle.fill
+      ..shader = isBrutal
+          ? null
+          : LinearGradient(
+              begin: Alignment.bottomCenter,
+              end: Alignment.topCenter,
+              colors: [accent, Color.lerp(accent, Colors.white, 0.55)!],
+            ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
+    if (isBrutal) {
+      activePaint.color = accent;
+    }
+
+    final inactivePaint = Paint()
+      ..style = PaintingStyle.fill
+      ..color = isBrutal
+          ? brutalBorder.withOpacity(0.24)
+          : Colors.white.withOpacity(0.20);
+
+    final headIndex = progress * (count - 1);
+
+    for (int i = 0; i < count; i++) {
+      final x = (i + 0.5) * slotW;
+      final frac = i / (count - 1);
+      final isPlayed = frac <= progress;
+
+      // Subtle living pulse near playhead & along active bars while playing
+      double amp = envelope[i];
+      if (isPlaying) {
+        final distToHead = (i - headIndex).abs();
+        final headBoost = distToHead < 3.5
+            ? (1.0 - distToHead / 3.5) *
+                0.24 *
+                (0.5 + 0.5 * math.sin(phase * math.pi * 6.0 + i * 0.9))
+            : 0.0;
+        final waveBreath =
+            0.09 * math.sin(phase * math.pi * 2.0 + i * 0.42);
+        amp = (amp + waveBreath + headBoost).clamp(0.16, 1.0);
+      }
+      if (isDragging) {
+        final dist = (i - headIndex).abs();
+        if (dist < 2.5) {
+          amp = (amp + (1.0 - dist / 2.5) * 0.22).clamp(0.2, 1.0);
+        }
+      }
+
+      final barH = (amp * (size.height - 4)).clamp(4.0, size.height - 2);
+      final rrect = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(x, centerY),
+          width: barW,
+          height: barH,
+        ),
+        Radius.circular(barW * 0.5),
+      );
+      canvas.drawRRect(rrect, isPlayed ? activePaint : inactivePaint);
+    }
+
+    // 3. Crisp Playhead Needle when scrubbing
+    if (isDragging) {
+      final px = (progress * size.width).clamp(2.0, size.width - 2.0);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(
+            center: Offset(px, centerY),
+            width: 3.0,
+            height: size.height,
+          ),
+          const Radius.circular(2),
+        ),
+        Paint()..color = isBrutal ? brutalBorder : Colors.white,
+      );
+    }
+
+    // 4. Bookmark Detik Favorit Pins
+    if (bookmarkFracs.isNotEmpty) {
+      final pinFill = Paint()..color = const Color(0xFFFFD54F);
+      final pinStroke = Paint()
+        ..color = isBrutal ? brutalBorder : Colors.black54
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.1;
+      for (final bf in bookmarkFracs) {
+        final bx = (bf * size.width).clamp(4.0, size.width - 4.0);
+        final c = Offset(bx, 4.0);
+        canvas.drawCircle(c, 3.3, pinFill);
+        canvas.drawCircle(c, 3.3, pinStroke);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DynamicWaveformPainter old) {
+    return old.progress != progress ||
+        old.phase != phase ||
+        old.isPlaying != isPlaying ||
+        old.isDragging != isDragging ||
+        old.accent != accent ||
+        old.isBrutal != isBrutal ||
+        old.abStartFrac != abStartFrac ||
+        old.abEndFrac != abEndFrac ||
+        old.bookmarkFracs.length != bookmarkFracs.length;
   }
 }

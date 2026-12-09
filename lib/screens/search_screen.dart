@@ -70,7 +70,9 @@ void showImportPlaylistSheet(BuildContext context) {
                       alignment: Alignment.center,
                       child: Icon(
                         Icons.playlist_add_check_circle_rounded,
-                        color: isBrutal ? const Color(0xFF111111) : accent,
+                        color: theme.isLightCanvas
+                            ? const Color(0xFF111111)
+                            : accent,
                         size: 22,
                       ),
                     ),
@@ -384,7 +386,9 @@ void showImportPlaylistSheet(BuildContext context) {
         },
       );
     },
-  );
+  ).whenComplete(() {
+    Future.delayed(const Duration(milliseconds: 350), urlController.dispose);
+  });
 }
 
 class SearchScreen extends StatefulWidget {
@@ -406,12 +410,18 @@ class _SearchScreenState extends State<SearchScreen> {
   final FocusNode _searchFocusNode = FocusNode();
 
   List<ZunifySong> _results = [];
+  Map<String, String> _lyricSnippetsByVideoId = {};
   ZunifyArtistSummary? _matchedArtist;
   List<String> _suggestions = [];
   List<String> _searchHistory = [];
 
+  bool _lyricSearchMode = false;
   bool _isSearching = false;
+  bool _hasSearched = false;
   bool _showingSuggestions = false;
+  bool _expandAllHistory = false;
+  String _lastSearchedQuery = '';
+  int _searchSeq = 0;
   Timer? _debounceTimer;
 
   @override
@@ -447,7 +457,7 @@ class _SearchScreenState extends State<SearchScreen> {
         (item) => item.toLowerCase() != clean.toLowerCase(),
       ),
     ].take(15).toList();
-    setState(() => _searchHistory = updated);
+    if (mounted) setState(() => _searchHistory = updated);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList(_kSearchHistoryKey, updated);
@@ -456,7 +466,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Future<void> _removeHistoryItem(String query) async {
     final updated = _searchHistory.where((item) => item != query).toList();
-    setState(() => _searchHistory = updated);
+    if (mounted) setState(() => _searchHistory = updated);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList(_kSearchHistoryKey, updated);
@@ -464,7 +474,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Future<void> _clearAllHistory() async {
-    setState(() => _searchHistory = []);
+    if (mounted) setState(() => _searchHistory = []);
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_kSearchHistoryKey);
@@ -475,12 +485,34 @@ class _SearchScreenState extends State<SearchScreen> {
     _debounceTimer?.cancel();
     final trimmed = text.trim();
     if (trimmed.isEmpty) {
+      _searchSeq++;
       setState(() {
         _suggestions = [];
         _showingSuggestions = false;
+        _isSearching = false;
+        _hasSearched = false;
+        _lastSearchedQuery = '';
         _results = [];
+        _lyricSnippetsByVideoId = {};
         _matchedArtist = null;
       });
+      return;
+    }
+
+    if (_lyricSearchMode) {
+      setState(() {
+        _showingSuggestions = false;
+        _suggestions = [];
+      });
+      // Smooth auto-search once user types at least 2 words of a remembered lyric
+      if (trimmed.length >= 9 && trimmed.contains(' ')) {
+        _debounceTimer = Timer(const Duration(milliseconds: 680), () {
+          if (!mounted || !_lyricSearchMode) return;
+          if (_searchController.text.trim() == trimmed) {
+            _performSearch(trimmed, allowArtistCard: false);
+          }
+        });
+      }
       return;
     }
 
@@ -488,10 +520,10 @@ class _SearchScreenState extends State<SearchScreen> {
       _showingSuggestions = true;
     });
 
-    _debounceTimer = Timer(const Duration(milliseconds: 200), () async {
+    _debounceTimer = Timer(const Duration(milliseconds: 160), () async {
       final fetched = await widget.ytMusicService.getSearchSuggestions(trimmed);
       if (!mounted) return;
-      if (_searchController.text.trim() == trimmed) {
+      if (_searchController.text.trim() == trimmed && _showingSuggestions) {
         setState(() {
           _suggestions = fetched;
         });
@@ -505,6 +537,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }) async {
     final clean = query.trim();
     if (clean.isEmpty) return;
+    final seq = ++_searchSeq;
     _debounceTimer?.cancel();
     _searchFocusNode.unfocus();
     _searchController.text = clean;
@@ -516,30 +549,59 @@ class _SearchScreenState extends State<SearchScreen> {
 
     setState(() {
       _isSearching = true;
+      _hasSearched = true;
+      _lastSearchedQuery = clean;
       _showingSuggestions = false;
+      _matchedArtist = null;
+      _lyricSnippetsByVideoId = {};
     });
+
+    if (_lyricSearchMode) {
+      final lyricHits =
+          await widget.ytMusicService.searchSongsByLyrics(clean);
+      if (!mounted || seq != _searchSeq) return;
+      final snippets = <String, String>{};
+      final songs = <ZunifySong>[];
+      for (final hit in lyricHits) {
+        songs.add(hit.song);
+        if (hit.matchedSnippet != null && hit.matchedSnippet!.isNotEmpty) {
+          snippets[hit.song.videoId] = hit.matchedSnippet!;
+        }
+      }
+      setState(() {
+        _results = songs;
+        _lyricSnippetsByVideoId = snippets;
+        _matchedArtist = null;
+        _isSearching = false;
+        _showingSuggestions = false;
+      });
+      return;
+    }
 
     final res = await widget.ytMusicService.searchSongs(
       clean,
       limit: 25,
     );
-    ZunifyArtistSummary? topArtist;
-    if (allowArtistCard && res.isNotEmpty) {
-      try {
-        topArtist = await widget.ytMusicService.resolveArtistForSearchQuery(
-          clean,
-          res,
-        );
-      } catch (_) {}
-    }
+    if (!mounted || seq != _searchSeq) return;
 
-    if (!mounted) return;
+    // Render songs immediately without blocking on Artist Profile browse request!
     setState(() {
       _results = res;
-      _matchedArtist = topArtist;
+      _matchedArtist = null;
       _isSearching = false;
       _showingSuggestions = false;
     });
+
+    if (allowArtistCard && res.isNotEmpty) {
+      unawaited(() async {
+        try {
+          final topArtist = await widget.ytMusicService
+              .resolveArtistForSearchQuery(clean, res);
+          if (!mounted || seq != _searchSeq || topArtist == null) return;
+          setState(() => _matchedArtist = topArtist);
+        } catch (_) {}
+      }());
+    }
   }
 
   /// Custom In-App Multilingual Voice Search Sheet (Liquid Glass & Neo-Brutalism — No Google Popup)
@@ -1033,6 +1095,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget build(BuildContext context) {
     final theme = context.watch<ThemeProvider>();
     final accent = theme.accentColor;
+    final isBrutal = theme.isNeoBrutalism;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -1040,28 +1103,44 @@ class _SearchScreenState extends State<SearchScreen> {
       body: SafeArea(
         bottom: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Clean Header + Single Import Playlist Action (No Duplicate Mic Pill)
+              // Editorial Header + Single Import Playlist Action
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Text(
-                    'Cari',
-                    style: GoogleFonts.plusJakartaSans(
-                      color: theme.textPrimary,
-                      fontSize: 26,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.6,
-                    ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'JELAJAH',
+                        style: TextStyle(
+                          color: theme.accentText,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 1.4,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        'Cari',
+                        style: GoogleFonts.plusJakartaSans(
+                          color: theme.textPrimary,
+                          fontSize: 28,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.8,
+                          height: 1.08,
+                        ),
+                      ),
+                    ],
                   ),
                   IosGlassPillButton(
                     icon: Icons.add_link_rounded,
-                    label: 'Import Playlist',
-                    height: 34,
+                    label: 'Import',
+                    height: 36,
                     padding: const EdgeInsets.symmetric(horizontal: 13),
                     activeColor: accent,
                     isActive: true,
@@ -1069,18 +1148,31 @@ class _SearchScreenState extends State<SearchScreen> {
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
 
-              // Unified Search Input + Integrated YouTube-Style Voice Mic Button
-              Row(
-                children: [
-                  Expanded(
-                    child: LiquidGlassBox(
-                      borderRadius: 23,
-                      height: 46,
-                      tintOpacity: 0.10,
-                      rimIntensity: 0.38,
-                      alignment: Alignment.center,
+              // Unified Capsule Search Bar (Lightweight crisp glass, zero scroll jank)
+              LiquidGlassBox(
+                borderRadius: isBrutal ? 14 : 24,
+                height: 48,
+                tintOpacity: isBrutal ? 0.0 : (theme.isLightCanvas ? 0.06 : 0.12),
+                rimIntensity: 0.42,
+                enableBlur: false,
+                child: Row(
+                  children: [
+                    const SizedBox(width: 15),
+                    Icon(
+                      _lyricSearchMode
+                          ? Icons.lyrics_rounded
+                          : Icons.search_rounded,
+                      color: _lyricSearchMode
+                          ? (theme.isClassicIpod
+                              ? theme.ipodAccent
+                              : theme.accentText)
+                          : theme.textMuted,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
                       child: TextField(
                         controller: _searchController,
                         focusNode: _searchFocusNode,
@@ -1088,63 +1180,147 @@ class _SearchScreenState extends State<SearchScreen> {
                         textAlignVertical: TextAlignVertical.center,
                         style: TextStyle(
                           color: theme.textPrimary,
-                          fontSize: 14,
+                          fontSize: 14.5,
                           fontWeight: FontWeight.w600,
                         ),
                         onChanged: _onSearchTextChanged,
                         onSubmitted: (val) => _performSearch(val),
                         decoration: InputDecoration(
                           isDense: true,
-                          hintText: 'Cari judul lagu atau nama artis...',
+                          hintText: _lyricSearchMode
+                              ? 'Ketik potongan lirik yang terngiang...'
+                              : 'Lagu, artis, atau album...',
                           hintStyle: TextStyle(
                             color: theme.textMuted,
-                            fontSize: 13.5,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
                           ),
                           border: InputBorder.none,
                           contentPadding: const EdgeInsets.symmetric(
-                            vertical: 11,
+                            vertical: 12,
                           ),
-                          prefixIcon: Icon(
-                            Icons.search_rounded,
-                            color: theme.accentText,
-                            size: 20,
-                          ),
-                          suffixIcon: _searchController.text.isNotEmpty
-                              ? IosSpringButton(
-                                  onTap: () {
-                                    _debounceTimer?.cancel();
-                                    _searchController.clear();
-                                    setState(() {
-                                      _results = [];
-                                      _matchedArtist = null;
-                                      _suggestions = [];
-                                      _showingSuggestions = false;
-                                    });
-                                  },
-                                  child: Icon(
-                                    Icons.cancel_rounded,
-                                    color: theme.textMuted,
-                                    size: 18,
-                                  ),
-                                )
-                              : null,
                         ),
                       ),
                     ),
+                    if (_searchController.text.isNotEmpty)
+                      IosSpringButton(
+                        borderRadius: 18,
+                        onTap: () {
+                          _searchSeq++;
+                          _debounceTimer?.cancel();
+                          _searchController.clear();
+                          setState(() {
+                            _isSearching = false;
+                            _hasSearched = false;
+                            _lastSearchedQuery = '';
+                            _results = [];
+                            _lyricSnippetsByVideoId = {};
+                            _matchedArtist = null;
+                            _suggestions = [];
+                            _showingSuggestions = false;
+                          });
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(8.0),
+                          child: Icon(
+                            Icons.cancel_rounded,
+                            color: theme.textMuted,
+                            size: 18,
+                          ),
+                        ),
+                      ),
+                    Tooltip(
+                      message: 'Cari pakai suara',
+                      child: IosSpringButton(
+                        borderRadius: 20,
+                        onTap: () => _openVoiceSearchModal(context),
+                        child: Container(
+                          width: 34,
+                          height: 34,
+                          margin: const EdgeInsets.only(right: 6),
+                          decoration: BoxDecoration(
+                            color: isBrutal
+                                ? accent
+                                : (theme.isLightCanvas
+                                    ? accent.withOpacity(0.14)
+                                    : Colors.white.withOpacity(0.12)),
+                            shape: BoxShape.circle,
+                            border: (!isBrutal && !theme.isLightCanvas)
+                                ? Border.all(
+                                    color: Colors.white.withOpacity(0.22),
+                                    width: 0.8,
+                                  )
+                                : null,
+                          ),
+                          child: Icon(
+                            Icons.mic_rounded,
+                            color: isBrutal
+                                ? const Color(0xFF111111)
+                                : (theme.isLightCanvas
+                                    ? theme.accentText
+                                    : Colors.white.withOpacity(0.92)),
+                            size: 18,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              // Compact Search Mode Switcher: "Lagu & Artis" vs "Cari via Lirik"
+              Row(
+                children: [
+                  IosGlassPillButton(
+                    icon: Icons.music_note_rounded,
+                    label: 'Lagu & Artis',
+                    height: 31,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    activeColor: theme.isClassicIpod
+                        ? const Color(0xFF2563EB)
+                        : accent,
+                    isActive: !_lyricSearchMode,
+                    fontSize: 11.4,
+                    onTap: () {
+                      if (!_lyricSearchMode) return;
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _lyricSearchMode = false;
+                        _lyricSnippetsByVideoId = {};
+                      });
+                      if (_searchController.text.trim().isNotEmpty) {
+                        _performSearch(_searchController.text);
+                      }
+                    },
                   ),
                   const SizedBox(width: 8),
-                  IosGlassIconButton(
-                    icon: Icons.mic_rounded,
-                    size: 46,
-                    iconSize: 21,
-                    isActive: true,
-                    activeColor: accent,
-                    tooltip: 'Cari pakai suara',
-                    onTap: () => _openVoiceSearchModal(context),
+                  IosGlassPillButton(
+                    icon: Icons.lyrics_rounded,
+                    label: 'Cari via Lirik',
+                    height: 31,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    activeColor: theme.isClassicIpod
+                        ? const Color(0xFF2563EB)
+                        : accent,
+                    isActive: _lyricSearchMode,
+                    fontSize: 11.4,
+                    onTap: () {
+                      if (_lyricSearchMode) return;
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _lyricSearchMode = true;
+                        _showingSuggestions = false;
+                        _suggestions = [];
+                      });
+                      if (_searchController.text.trim().isNotEmpty) {
+                        _performSearch(_searchController.text);
+                      }
+                    },
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
 
               // Results, Live Autocomplete Suggestions, or Browse Categories
               Expanded(
@@ -1157,7 +1333,9 @@ class _SearchScreenState extends State<SearchScreen> {
                     : (_showingSuggestions && _suggestions.isNotEmpty)
                         ? _buildLiveSuggestionsList(theme)
                         : _results.isEmpty
-                            ? _buildBrowseAndSuggestions(theme, accent)
+                            ? (_hasSearched
+                                ? _buildEmptySearchState(theme, accent)
+                                : _buildBrowseAndSuggestions(theme, accent))
                             : _buildSearchResultsList(theme, accent),
               ),
             ],
@@ -1281,9 +1459,100 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
+  Widget _buildEmptySearchState(ThemeProvider theme, Color accent) {
+    final effAccent = theme.isClassicIpod ? theme.ipodAccent : accent;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 150),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 60,
+              height: 60,
+              decoration: BoxDecoration(
+                color: effAccent.withOpacity(0.14),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: theme.isNeoBrutalism
+                      ? theme.brutalBorderColor
+                      : effAccent.withOpacity(0.35),
+                  width: theme.isNeoBrutalism ? 2.0 : 1.0,
+                ),
+              ),
+              child: Icon(
+                _lyricSearchMode
+                    ? Icons.lyrics_rounded
+                    : Icons.search_off_rounded,
+                color: effAccent,
+                size: 28,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Lagu tidak ditemukan',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.plusJakartaSans(
+                color: theme.textPrimary,
+                fontSize: 16.5,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              _lyricSearchMode
+                  ? 'Coba masukkan potongan lirik yang lebih spesifik atau beralih ke mode Lagu & Artis.'
+                  : 'Tidak ada hasil untuk “$_lastSearchedQuery”. Cek ejaan atau tambahkan nama artisnya.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: theme.textMuted,
+                fontSize: 12.4,
+                height: 1.4,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IosGlassPillButton(
+                  icon: Icons.refresh_rounded,
+                  label: 'Coba Lagi',
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  activeColor: effAccent,
+                  isActive: true,
+                  onTap: () => _performSearch(_lastSearchedQuery),
+                ),
+                const SizedBox(width: 8),
+                IosGlassPillButton(
+                  icon: Icons.close_rounded,
+                  label: 'Kembali',
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  activeColor: effAccent,
+                  isActive: false,
+                  onTap: () {
+                    _searchSeq++;
+                    _searchController.clear();
+                    setState(() {
+                      _hasSearched = false;
+                      _lastSearchedQuery = '';
+                      _results = [];
+                    });
+                  },
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildSearchResultsList(ThemeProvider theme, Color accent) {
     final hasArtistCard = _matchedArtist != null;
-    final totalCount = _results.length + (hasArtistCard ? 1 : 0);
+    final totalCount = _results.length + (hasArtistCard ? 2 : 1);
 
     return ListView.builder(
       padding: const EdgeInsets.only(bottom: 176),
@@ -1291,7 +1560,41 @@ class _SearchScreenState extends State<SearchScreen> {
       cacheExtent: 500,
       itemCount: totalCount,
       itemBuilder: (context, idx) {
-        if (hasArtistCard && idx == 0) {
+        if (idx == 0) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _lyricSearchMode
+                        ? '${_results.length} kecocokan lirik'
+                        : '${_results.length} lagu resmi diprioritaskan',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: theme.textMuted,
+                      fontSize: 11.4,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                Text(
+                  'YT Music',
+                  style: TextStyle(
+                    color: theme.isClassicIpod
+                        ? theme.ipodAccent
+                        : theme.accentText,
+                    fontSize: 10.6,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+        final shiftedIdx = idx - 1;
+        if (hasArtistCard && shiftedIdx == 0) {
           final artist = _matchedArtist!;
           return Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -1397,12 +1700,75 @@ class _SearchScreenState extends State<SearchScreen> {
           );
         }
 
-        final songIdx = hasArtistCard ? idx - 1 : idx;
+        final songIdx = hasArtistCard ? shiftedIdx - 1 : shiftedIdx;
         final item = _results[songIdx];
-        return ZunifySongTile(
-          song: item,
-          queueContext: const [],
-          contextName: 'Radio ${item.title}',
+        final snippet = _lyricSnippetsByVideoId[item.videoId];
+        if (snippet == null) {
+          return ZunifySongTile(
+            song: item,
+            queueContext: const [],
+            contextName: 'Radio ${item.title}',
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ZunifySongTile(
+              song: item,
+              queueContext: const [],
+              contextName: 'Radio ${item.title}',
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(62, 0, 12, 8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: (theme.isClassicIpod
+                          ? theme.ipodAccent
+                          : accent)
+                      .withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: (theme.isClassicIpod
+                            ? theme.ipodAccent
+                            : accent)
+                        .withOpacity(0.36),
+                    width: 0.8,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.format_quote_rounded,
+                      size: 13,
+                      color: theme.isClassicIpod
+                          ? theme.ipodAccent
+                          : theme.accentText,
+                    ),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        '“$snippet”',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: theme.textSecondary,
+                          fontSize: 11.2,
+                          fontWeight: FontWeight.w700,
+                          fontStyle: FontStyle.italic,
+                          height: 1.25,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         );
       },
     );
@@ -1508,29 +1874,73 @@ class _SearchScreenState extends State<SearchScreen> {
       children: [
         if (_searchHistory.isNotEmpty) ...[
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                'Riwayat Pencarian',
-                style: TextStyle(
+                'Terakhir Dicari',
+                style: GoogleFonts.plusJakartaSans(
                   color: theme.textPrimary,
                   fontWeight: FontWeight.w800,
-                  fontSize: 15.5,
-                  letterSpacing: -0.2,
+                  fontSize: 16,
+                  letterSpacing: -0.3,
                 ),
               ),
+              const SizedBox(width: 7),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: theme.subtleFill,
+                  borderRadius: BorderRadius.circular(99),
+                  border: Border.all(
+                    color: isBrutal
+                        ? theme.brutalBorderColor
+                        : theme.dividerColor,
+                    width: isBrutal ? 1.2 : 0.7,
+                  ),
+                ),
+                child: Text(
+                  '${_searchHistory.length}',
+                  style: TextStyle(
+                    color: theme.textMuted,
+                    fontSize: 10.2,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              const Spacer(),
               IosSpringButton(
-                onTap: _clearAllHistory,
-                child: Padding(
+                borderRadius: 99,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  _clearAllHistory();
+                },
+                child: Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 4,
+                    horizontal: 10,
+                    vertical: 4.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: (theme.isClassicIpod
+                            ? theme.ipodAccent
+                            : accent)
+                        .withOpacity(isBrutal ? 0.16 : 0.14),
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(
+                      color: isBrutal
+                          ? theme.brutalBorderColor
+                          : (theme.isClassicIpod
+                                  ? theme.ipodAccent
+                                  : accent)
+                              .withOpacity(0.36),
+                      width: isBrutal ? 1.3 : 0.8,
+                    ),
                   ),
                   child: Text(
                     'Hapus Semua',
                     style: TextStyle(
-                      color: theme.accentText,
-                      fontSize: 12,
+                      color: theme.isClassicIpod
+                          ? theme.ipodAccent
+                          : theme.accentText,
+                      fontSize: 11.2,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
@@ -1538,336 +1948,597 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: _searchHistory.take(8).map((historyQuery) {
-              return LiquidGlassBox(
-                borderRadius: 16,
-                padding: const EdgeInsets.fromLTRB(12, 7, 8, 7),
-                tintOpacity: 0.08,
-                rimIntensity: 0.32,
-                onTap: () => _performSearch(historyQuery),
-                child: Row(
+          const SizedBox(height: 11),
+          Builder(
+            builder: (_) {
+              final isIpod = theme.isClassicIpod;
+              final chipAccent = isIpod ? theme.ipodAccent : accent;
+              final visibleCount = _expandAllHistory
+                  ? _searchHistory.length
+                  : math.min(8, _searchHistory.length);
+              final hiddenCount = _searchHistory.length - visibleCount;
+
+              Widget buildHistoryCapsule(String historyQuery) {
+                final innerRow = Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      Icons.history_rounded,
-                      color: theme.textMuted,
-                      size: 15,
-                    ),
-                    const SizedBox(width: 6),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 170),
-                      child: Text(
-                        historyQuery,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: theme.textPrimary,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _performSearch(historyQuery);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(11, 7, 7, 7),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.history_rounded,
+                              color: isIpod
+                                  ? chipAccent.withOpacity(0.85)
+                                  : theme.textMuted,
+                              size: 14,
+                            ),
+                            const SizedBox(width: 6),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 185),
+                              child: Text(
+                                historyQuery,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.plusJakartaSans(
+                                  color: theme.textPrimary,
+                                  fontSize: 12.2,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.15,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    IosSpringButton(
-                      onTap: () => _removeHistoryItem(historyQuery),
+                    Container(
+                      width: 0.7,
+                      height: 14,
+                      color: theme.dividerColor.withOpacity(0.75),
+                    ),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _removeHistoryItem(historyQuery);
+                      },
                       child: Padding(
-                        padding: const EdgeInsets.all(2.0),
+                        padding: const EdgeInsets.fromLTRB(7, 7, 9, 7),
                         child: Icon(
                           Icons.close_rounded,
                           color: theme.textMuted,
-                          size: 14,
+                          size: 13.5,
                         ),
                       ),
                     ),
                   ],
-                ),
+                );
+
+                if (isBrutal) {
+                  return Container(
+                    decoration: BoxDecoration(
+                      color: theme.cardBgColor,
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(
+                        color: theme.brutalBorderColor,
+                        width: 1.6,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: theme.brutalShadowColor,
+                          blurRadius: 0,
+                          offset: const Offset(2.0, 2.0),
+                        ),
+                      ],
+                    ),
+                    child: innerRow,
+                  );
+                }
+
+                if (isIpod) {
+                  final isLightIpod = theme.isLightCanvas;
+                  return Container(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: isLightIpod
+                            ? const [Color(0xFFF8FAFC), Color(0xFFE9EEF4)]
+                            : const [Color(0xFF1D212C), Color(0xFF141821)],
+                      ),
+                      borderRadius: BorderRadius.circular(99),
+                      border: Border.all(
+                        color: isLightIpod
+                            ? const Color(0xFFC4CCD6)
+                            : theme.ipodWheelBorder,
+                        width: 0.95,
+                      ),
+                    ),
+                    child: innerRow,
+                  );
+                }
+
+                return Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.075),
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(
+                      color: Colors.white.withOpacity(0.15),
+                      width: 0.9,
+                    ),
+                  ),
+                  child: innerRow,
+                );
+              }
+
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (int idx = 0; idx < visibleCount; idx++)
+                    buildHistoryCapsule(_searchHistory[idx]),
+                  if (_searchHistory.length > 8)
+                    GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _expandAllHistory = !_expandAllHistory);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: chipAccent.withOpacity(isBrutal ? 0.20 : 0.14),
+                          borderRadius: BorderRadius.circular(isBrutal ? 11 : 99),
+                          border: Border.all(
+                            color: isBrutal
+                                ? theme.brutalBorderColor
+                                : chipAccent.withOpacity(0.42),
+                            width: isBrutal ? 1.5 : 0.9,
+                          ),
+                        ),
+                        child: Text(
+                          _expandAllHistory
+                              ? 'Ringkas'
+                              : '+$hiddenCount lainnya',
+                          style: TextStyle(
+                            color: isBrutal ? theme.textPrimary : chipAccent,
+                            fontSize: 11.8,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               );
-            }).toList(),
+            },
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 22),
         ],
 
-        // Redesigned Kategori Musik Section
-        Row(
-          children: [
-            Icon(
-              Icons.grid_view_rounded,
-              color: theme.accentText,
-              size: 17,
-            ),
-            const SizedBox(width: 7),
-            Text(
-              'Kategori Musik',
-              style: TextStyle(
-                color: theme.textPrimary,
-                fontWeight: FontWeight.w800,
-                fontSize: 15.5,
-                letterSpacing: -0.2,
-              ),
-            ),
-          ],
+        // Theme-Aware Mood & Genre Tiles:
+        // - Liquid Glass: Refined Smoked Optical Glass with soft internal prism glow (never harsh solid blocks!)
+        // - Neo-Brutalism: Bold crisp cards with hard ink shadow
+        // - Classic iPod: Clean frosted aluminum cards with subtle accent dot
+        Text(
+          'Jelajahi Mood & Genre',
+          style: GoogleFonts.plusJakartaSans(
+            color: theme.textPrimary,
+            fontWeight: FontWeight.w800,
+            fontSize: 16.5,
+            letterSpacing: -0.3,
+          ),
         ),
-        const SizedBox(height: 11),
+        const SizedBox(height: 12),
         GridView.builder(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           itemCount: categories.length,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 2,
             mainAxisSpacing: 10,
             crossAxisSpacing: 10,
-            mainAxisExtent: 72,
+            mainAxisExtent: isBrutal ? 80 : 68,
           ),
           itemBuilder: (context, idx) {
             final item = categories[idx];
             final cardColor = Color(item['color'] as int);
             final iconData = item['icon'] as IconData;
-            return LiquidGlassBox(
-              borderRadius: 18,
-              padding: EdgeInsets.zero,
-              tintColor: cardColor,
-              tintOpacity: isBrutal ? 0.16 : 0.24,
-              rimIntensity: 0.44,
+            final isIpod = theme.isClassicIpod;
+            final isLiquid = !isBrutal && !isIpod;
+
+            if (isLiquid) {
+              final softTint = Color.lerp(cardColor, Colors.white, 0.38)!;
+              return LiquidGlassBox(
+                borderRadius: 18,
+                padding: EdgeInsets.zero,
+                tintColor: cardColor,
+                tintOpacity: 0.12,
+                rimIntensity: 0.46,
+                onTap: () {
+                  final q = item['query'] as String;
+                  _searchController.text = item['title'] as String;
+                  _performSearch(q, allowArtistCard: false);
+                },
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(18),
+                  child: Stack(
+                    children: [
+                      // Soft prism bloom behind left icon badge
+                      Positioned(
+                        left: -14,
+                        top: -14,
+                        child: Container(
+                          width: 68,
+                          height: 68,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: RadialGradient(
+                              colors: [
+                                cardColor.withOpacity(0.36),
+                                cardColor.withOpacity(0.0),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
+                                color: cardColor.withOpacity(0.22),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: softTint.withOpacity(0.34),
+                                  width: 0.9,
+                                ),
+                              ),
+                              child: Icon(
+                                iconData,
+                                color: softTint,
+                                size: 19,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    item['title'] as String,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.plusJakartaSans(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 13.2,
+                                      letterSpacing: -0.25,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    item['subtitle'] as String,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: Colors.white.withOpacity(0.58),
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 10.6,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              color: Colors.white.withOpacity(0.30),
+                              size: 16,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            if (isIpod) {
+              final isLightIpod = theme.isLightCanvas;
+              final ipodIconTint = isLightIpod
+                  ? cardColor
+                  : Color.lerp(cardColor, Colors.white, 0.28)!;
+              return IosSpringButton(
+                borderRadius: 14,
+                enableBloom: false,
+                onTap: () {
+                  final q = item['query'] as String;
+                  _searchController.text = item['title'] as String;
+                  _performSearch(q, allowArtistCard: false);
+                },
+                child: Container(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: isLightIpod
+                          ? const [Color(0xFFF7F9FB), Color(0xFFE7ECF1)]
+                          : const [Color(0xFF1B1F2A), Color(0xFF13161F)],
+                    ),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: isLightIpod
+                          ? const Color(0xFFC4CCD6)
+                          : theme.ipodWheelBorder,
+                      width: 1.0,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(isLightIpod ? 0.05 : 0.24),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 9,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: cardColor.withOpacity(isLightIpod ? 0.14 : 0.20),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: ipodIconTint.withOpacity(
+                              isLightIpod ? 0.28 : 0.36,
+                            ),
+                            width: 0.9,
+                          ),
+                        ),
+                        child: Icon(
+                          iconData,
+                          color: ipodIconTint,
+                          size: 18,
+                        ),
+                      ),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              item['title'] as String,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.plusJakartaSans(
+                                color: theme.textPrimary,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13.0,
+                                letterSpacing: -0.25,
+                              ),
+                            ),
+                            const SizedBox(height: 1.5),
+                            Text(
+                              item['subtitle'] as String,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: theme.textMuted,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 10.4,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        color: theme.textMuted.withOpacity(0.70),
+                        size: 16,
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            const tileRadius = 13.0;
+
+            return IosSpringButton(
+              borderRadius: tileRadius,
               onTap: () {
                 final q = item['query'] as String;
                 _searchController.text = item['title'] as String;
                 _performSearch(q, allowArtistCard: false);
               },
-              child: Stack(
-                clipBehavior: Clip.hardEdge,
-                children: [
-                  Positioned(
-                    right: -8,
-                    bottom: -10,
-                    child: Icon(
-                      iconData,
-                      size: 54,
-                      color: cardColor.withOpacity(isBrutal ? 0.15 : 0.18),
-                    ),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: cardColor,
+                  borderRadius: BorderRadius.circular(tileRadius),
+                  border: Border.all(
+                    color: theme.brutalBorderColor,
+                    width: 2.0,
                   ),
-                  Padding(
+                  boxShadow: [
+                    BoxShadow(
+                      color: theme.brutalShadowColor,
+                      blurRadius: 0,
+                      offset: const Offset(3.0, 3.0),
+                    ),
+                  ],
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Stack(
+                  children: [
+                    Positioned(
+                      right: -10,
+                      bottom: -12,
+                      child: Transform.rotate(
+                        angle: -0.22,
+                        child: Icon(
+                          iconData,
+                          size: 58,
+                          color: Colors.white.withOpacity(0.20),
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            item['title'] as String,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.plusJakartaSans(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14.2,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                          Text(
+                            item['subtitle'] as String,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white.withOpacity(0.84),
+                              fontWeight: FontWeight.w600,
+                              fontSize: 11.2,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 26),
+
+        // Editorial Ranked Popular Searches (Zero Box Clutter!)
+        Text(
+          'Populer Dicari',
+          style: GoogleFonts.plusJakartaSans(
+            color: theme.textPrimary,
+            fontWeight: FontWeight.w800,
+            fontSize: 16.5,
+            letterSpacing: -0.3,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Column(
+          children: List.generate(popularSearches.length, (i) {
+            final entry = popularSearches[i];
+            final rank = (i + 1).toString().padLeft(2, '0');
+            final isTop3 = i < 3;
+            final isLast = i == popularSearches.length - 1;
+
+            return Column(
+              children: [
+                IosSpringButton(
+                  borderRadius: 12,
+                  onTap: () {
+                    final q = entry['query']!;
+                    _searchController.text = q;
+                    _performSearch(q);
+                  },
+                  child: Padding(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
+                      horizontal: 2,
+                      vertical: 11,
                     ),
                     child: Row(
                       children: [
-                        Container(
-                          width: 38,
-                          height: 38,
-                          decoration: BoxDecoration(
-                            gradient: isBrutal
-                                ? null
-                                : LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: [
-                                      Color.lerp(cardColor, Colors.white, 0.22)!
-                                          .withOpacity(0.85),
-                                      cardColor.withOpacity(0.55),
-                                    ],
-                                  ),
-                            color: isBrutal ? cardColor : null,
-                            borderRadius: BorderRadius.circular(
-                              isBrutal ? 9 : 11,
-                            ),
-                            border: Border.all(
-                              color: isBrutal
-                                  ? theme.brutalBorderColor
-                                  : Colors.white.withOpacity(0.32),
-                              width: isBrutal ? 1.8 : 1.0,
+                        SizedBox(
+                          width: 28,
+                          child: Text(
+                            rank,
+                            style: GoogleFonts.plusJakartaSans(
+                              color: isTop3 ? theme.accentText : theme.textMuted,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -0.3,
                             ),
                           ),
-                          child: Icon(iconData, color: Colors.white, size: 19),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                item['title'] as String,
+                                entry['title']!,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
+                                style: GoogleFonts.plusJakartaSans(
                                   color: theme.textPrimary,
+                                  fontSize: 14.2,
                                   fontWeight: FontWeight.w800,
-                                  fontSize: 13.0,
                                   letterSpacing: -0.2,
                                 ),
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                item['subtitle'] as String,
+                                entry['artist']!,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  color: isBrutal
-                                      ? theme.textSecondary
-                                      : Colors.white.withOpacity(0.70),
+                                  color: theme.textMuted,
+                                  fontSize: 12,
                                   fontWeight: FontWeight.w600,
-                                  fontSize: 11.0,
                                 ),
                               ),
                             ],
                           ),
                         ),
+                        const SizedBox(width: 8),
+                        Icon(
+                          Icons.north_west_rounded,
+                          color: isTop3 ? theme.accentText : theme.textMuted,
+                          size: 16,
+                        ),
                       ],
                     ),
                   ),
-                ],
-              ),
-            );
-          },
-        ),
-        const SizedBox(height: 22),
-
-        // Redesigned Populer Dicari Section — Structured Ranked List
-        Row(
-          children: [
-            Icon(
-              Icons.local_fire_department_rounded,
-              color: theme.accentText,
-              size: 18,
-            ),
-            const SizedBox(width: 6),
-            Text(
-              'Populer Dicari',
-              style: TextStyle(
-                color: theme.textPrimary,
-                fontWeight: FontWeight.w800,
-                fontSize: 15.5,
-                letterSpacing: -0.2,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 11),
-        LiquidGlassBox(
-          borderRadius: 20,
-          tintColor: accent,
-          tintOpacity: isBrutal ? 0.0 : 0.06,
-          rimIntensity: 0.38,
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Column(
-            children: List.generate(popularSearches.length, (i) {
-              final entry = popularSearches[i];
-              final rank = (i + 1).toString().padLeft(2, '0');
-              final isTop3 = i < 3;
-              final isLast = i == popularSearches.length - 1;
-
-              return Column(
-                children: [
-                  IosSpringButton(
-                    onTap: () {
-                      final q = entry['query']!;
-                      _searchController.text = q;
-                      _performSearch(q);
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 9.5,
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 28,
-                            height: 28,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: isTop3
-                                  ? (isBrutal
-                                        ? accent
-                                        : accent.withOpacity(0.20))
-                                  : (isBrutal
-                                        ? theme.subtleFill
-                                        : Colors.white.withOpacity(0.06)),
-                              borderRadius: BorderRadius.circular(
-                                isBrutal ? 7 : 9,
-                              ),
-                              border: isBrutal
-                                  ? Border.all(
-                                      color: theme.brutalBorderColor,
-                                      width: 1.5,
-                                    )
-                                  : Border.all(
-                                      color: isTop3
-                                          ? accent.withOpacity(0.45)
-                                          : Colors.white.withOpacity(0.10),
-                                      width: 0.9,
-                                    ),
-                            ),
-                            child: Text(
-                              rank,
-                              style: TextStyle(
-                                color: isTop3
-                                    ? (isBrutal
-                                          ? const Color(0xFF111111)
-                                          : accent)
-                                    : theme.textMuted,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  entry['title']!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: theme.textPrimary,
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: -0.15,
-                                  ),
-                                ),
-                                const SizedBox(height: 1.5),
-                                Text(
-                                  entry['artist']!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: theme.textMuted,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Icon(
-                            Icons.north_west_rounded,
-                            color: isTop3 ? theme.accentText : theme.textMuted,
-                            size: 16,
-                          ),
-                        ],
-                      ),
-                    ),
+                ),
+                if (!isLast)
+                  Divider(
+                    height: 1,
+                    thickness: 0.6,
+                    indent: 36,
+                    color: theme.dividerColor.withOpacity(0.55),
                   ),
-                  if (!isLast)
-                    Divider(
-                      height: 1,
-                      thickness: isBrutal ? 1.2 : 0.7,
-                      indent: 54,
-                      endIndent: 14,
-                      color: theme.dividerColor,
-                    ),
-                ],
-              );
-            }),
-          ),
+              ],
+            );
+          }),
         ),
       ],
     );

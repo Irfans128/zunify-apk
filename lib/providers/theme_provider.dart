@@ -81,9 +81,16 @@ class ThemeProvider extends ChangeNotifier {
       primary: Color(0xFF34D399),
       secondary: Color(0xFF60A5FA),
     ),
+    ZunifyAccentPreset(
+      id: 'ipod_steel',
+      name: 'iPod Classic Blue',
+      subtitle: 'Biru ikonik retro LCD',
+      primary: Color(0xFF2563EB),
+      secondary: Color(0xFF64748B),
+    ),
   ];
 
-  /// 2 Core Visual Themes: 'liquid_glass' | 'neo_brutalism'
+  /// 3 Core Visual Themes: 'liquid_glass' | 'neo_brutalism' | 'classic_ipod'
   String _uiThemeMode = 'liquid_glass';
   String _selectedPresetId = 'ios_liquid';
   bool _oledPureBlack = false;
@@ -91,9 +98,9 @@ class ThemeProvider extends ChangeNotifier {
   bool _dynamicFullAccentEnabled = true;
 
   // Appearance & UI Control Settings
-  double _animationSpeedMultiplier = 0.88; // Snappy 90/120Hz feel
-  String _playerSpacingMode = 'balanced'; // 'compact' | 'balanced' | 'spacious'
-  double _blurIntensity = 0.80; // 0.40 = Ringan, 0.80 = Seimbang, 1.0 = Ultra
+  // Snappy 90/120Hz timing, balanced player proportions & lightweight glass blur
+  // are tuned automatically under the hood (no redundant clutter knobs in UI).
+  static const double _fixedAnimSpeed = 0.88;
   String _playerCoverStyle = 'artwork'; // 'artwork' | 'vinyl'
   bool _lyricsCenterAligned = false; // false = Rata Kiri, true = Rata Tengah
   double _lyricsFontScale = 1.0; // 0.90 = Kecil, 1.0 = Normal, 1.14 = Besar
@@ -105,50 +112,39 @@ class ThemeProvider extends ChangeNotifier {
 
   String get uiThemeMode => _uiThemeMode;
   bool get isNeoBrutalism => _uiThemeMode == 'neo_brutalism';
+  bool get isClassicIpod => _uiThemeMode == 'classic_ipod';
   bool get isSaweriaTheme => isNeoBrutalism; // Compatibility alias
-  bool get isLightCanvas => isNeoBrutalism && !_oledPureBlack;
+  bool get isLightCanvas => (isNeoBrutalism || isClassicIpod) && !_oledPureBlack;
+
+  /// Crisp legible iPod blue token: royal blue on silver chassis, luminous sky blue on dark obsidian.
+  Color get ipodAccent =>
+      isLightCanvas ? const Color(0xFF2563EB) : const Color(0xFF60A5FA);
 
   String get selectedPresetId => _selectedPresetId;
   bool get oledPureBlack => _oledPureBlack;
   bool get dynamicAlbumColorEnabled => _dynamicAlbumColorEnabled;
   bool get dynamicFullAccentEnabled => _dynamicFullAccentEnabled;
 
-  double get animationSpeedMultiplier => _animationSpeedMultiplier;
-  String get playerSpacingMode => _playerSpacingMode;
-  double get blurIntensity => _blurIntensity;
+  double get animationSpeedMultiplier => _fixedAnimSpeed;
+  String get playerSpacingMode => 'balanced';
+  double get blurIntensity => 0.60;
   String get playerCoverStyle => _playerCoverStyle;
   bool get lyricsCenterAligned => _lyricsCenterAligned;
   double get lyricsFontScale => _lyricsFontScale;
 
   Duration animDuration(int baseMs) {
-    final scaled = (baseMs * _animationSpeedMultiplier).round().clamp(60, 850);
+    final scaled = (baseMs * _fixedAnimSpeed).round().clamp(60, 600);
     return Duration(milliseconds: scaled);
   }
 
+  /// Lightweight crisp frosted glass sigma (0 on Neo-Brutalism, Classic iPod & OLED pure black).
   double get glassBlurSigma =>
-      isNeoBrutalism ? 0.0 : (24.0 * _blurIntensity).clamp(10.0, 30.0);
+      (isNeoBrutalism || isClassicIpod || _oledPureBlack) ? 0.0 : 12.0;
 
-  double get playerSpacingFactor {
-    switch (_playerSpacingMode) {
-      case 'compact':
-        return 0.78;
-      case 'spacious':
-        return 1.24;
-      default:
-        return 1.0;
-    }
-  }
+  double get playerSpacingFactor => 1.0;
 
-  EdgeInsets get playerHorizontalPadding {
-    switch (_playerSpacingMode) {
-      case 'compact':
-        return const EdgeInsets.fromLTRB(18, 4, 18, 8);
-      case 'spacious':
-        return const EdgeInsets.fromLTRB(22, 8, 22, 12);
-      default:
-        return const EdgeInsets.fromLTRB(20, 6, 20, 10);
-    }
-  }
+  EdgeInsets get playerHorizontalPadding =>
+      const EdgeInsets.fromLTRB(20, 6, 20, 10);
 
   ZunifyAccentPreset get activePreset => accentPresets.firstWhere(
         (p) => p.id == _selectedPresetId,
@@ -164,15 +160,24 @@ class ThemeProvider extends ChangeNotifier {
     return activePreset.primary;
   }
 
-  /// High-legibility version of accentColor when used as bare text/icon on cream paper
+  /// High-legibility version of accentColor on both Light cream paper and Dark/OLED surfaces
   Color get accentText {
     final c = accentColor;
-    if (!isLightCanvas) return c;
     final hsl = HSLColor.fromColor(c);
-    if (hsl.lightness > 0.36) {
+    if (isLightCanvas) {
+      if (hsl.lightness > 0.36) {
+        return hsl
+            .withSaturation((hsl.saturation + 0.12).clamp(0.55, 0.95))
+            .withLightness(0.32)
+            .toColor();
+      }
+      return c;
+    }
+    // Dark canvas: lift overly dark dynamic album colors so labels/icons stay crisp
+    if (hsl.lightness < 0.60) {
       return hsl
-          .withSaturation((hsl.saturation + 0.12).clamp(0.55, 0.95))
-          .withLightness(0.32)
+          .withSaturation(hsl.saturation.clamp(0.45, 0.88))
+          .withLightness(0.66)
           .toColor();
     }
     return c;
@@ -194,51 +199,73 @@ class ThemeProvider extends ChangeNotifier {
 
   // --- Semantic Theme Tokens ---
   Color get scaffoldBgColor {
+    if (isClassicIpod) {
+      return _oledPureBlack
+          ? const Color(0xFF0A0B0F) // Deep Matte Obsidian iPod Classic
+          : const Color(0xFFE7EAEE); // Brushed Silver iPod Chassis
+    }
     if (isNeoBrutalism) {
       return _oledPureBlack
-          ? const Color(0xFF16171D)
+          ? const Color(0xFF0D0F14) // Deep Obsidian Neo-Brutalist Dark
           : const Color(0xFFFAF4E6); // Warm cream paper canvas
     }
-    return _oledPureBlack ? const Color(0xFF000000) : const Color(0xFF060A15);
+    return _oledPureBlack ? const Color(0xFF000000) : const Color(0xFF07090F);
   }
 
   Color get cardBgColor {
+    if (isClassicIpod) {
+      return _oledPureBlack
+          ? const Color(0xFF14171F)
+          : const Color(0xFFF7F9FC);
+    }
     if (isLightCanvas) return const Color(0xFFFFFDF8);
-    if (isNeoBrutalism) return const Color(0xFF232530);
-    return _oledPureBlack ? const Color(0xFF0B0D13) : const Color(0xFF121622);
+    if (isNeoBrutalism) return const Color(0xFF171A22);
+    return _oledPureBlack ? const Color(0xFF0C0E13) : const Color(0xFF111520);
   }
 
   Color get sheetBgColor {
+    if (isClassicIpod) {
+      return _oledPureBlack
+          ? const Color(0xFF11131A)
+          : const Color(0xFFECEFF3);
+    }
     if (isLightCanvas) return const Color(0xFFFAF4E6);
-    if (isNeoBrutalism) return const Color(0xFF1D1F29);
-    return _oledPureBlack ? const Color(0xFF0B0D14) : const Color(0xFF101420);
+    if (isNeoBrutalism) return const Color(0xFF13161E);
+    return _oledPureBlack ? const Color(0xFF090B0F) : const Color(0xFF0E121D);
   }
 
+  Color get ipodWheelBg =>
+      isLightCanvas ? const Color(0xFFFFFFFF) : const Color(0xFF1B1E27);
+  Color get ipodWheelBorder =>
+      isLightCanvas ? const Color(0xFFD0D5DD) : const Color(0xFF2D3240);
+  Color get ipodCenterBtnBg =>
+      isLightCanvas ? const Color(0xFFE2E6EC) : const Color(0xFF101218);
+
   Color get textPrimary =>
-      isLightCanvas ? const Color(0xFF111111) : Colors.white;
+      isLightCanvas ? const Color(0xFF111111) : const Color(0xFFF6F7FB);
 
   Color get textSecondary => isLightCanvas
       ? const Color(0xFF3A3A44)
-      : Colors.white.withOpacity(0.74);
+      : const Color(0xFFB8BECD);
 
   Color get textMuted => isLightCanvas
       ? const Color(0xFF6B6B76)
-      : Colors.white.withOpacity(0.54);
+      : const Color(0xFF838A9C);
 
   Color get subtleFill => isLightCanvas
       ? const Color(0xFF111111).withOpacity(0.06)
-      : Colors.white.withOpacity(0.07);
+      : Colors.white.withOpacity(_oledPureBlack ? 0.06 : 0.075);
 
   Color get dividerColor => isLightCanvas
       ? const Color(0xFF111111).withOpacity(0.14)
-      : Colors.white.withOpacity(0.09);
+      : Colors.white.withOpacity(_oledPureBlack ? 0.10 : 0.095);
 
   Color get brutalBorderColor => isLightCanvas
       ? const Color(0xFF111111)
-      : Colors.white.withOpacity(0.88);
+      : const Color(0xFF3B4152);
 
   Color get brutalShadowColor =>
-      isLightCanvas ? const Color(0xFF111111) : const Color(0xFF050608);
+      isLightCanvas ? const Color(0xFF111111) : const Color(0xFF030406);
 
   Future<void> loadPreferences() async {
     final prefs = await SharedPreferences.getInstance();
@@ -254,11 +281,6 @@ class ThemeProvider extends ChangeNotifier {
     _dynamicAlbumColorEnabled = prefs.getBool('dynamic_album_color') ?? true;
     _dynamicFullAccentEnabled =
         prefs.getBool('dynamic_full_accent_v2') ?? true;
-    _animationSpeedMultiplier =
-        prefs.getDouble('anim_speed_mult_v2') ?? 0.88;
-    _playerSpacingMode =
-        prefs.getString('player_spacing_mode_v2') ?? 'balanced';
-    _blurIntensity = prefs.getDouble('blur_intensity_v2') ?? 0.80;
     _playerCoverStyle =
         prefs.getString('player_cover_style_v2') ?? 'artwork';
     _lyricsCenterAligned =
@@ -271,15 +293,19 @@ class ThemeProvider extends ChangeNotifier {
     final normalized = mode == 'saweria' ? 'neo_brutalism' : mode;
     _uiThemeMode = normalized;
     if (normalized == 'neo_brutalism') {
-      // Ensure Neo-Brutalism defaults to authentic warm cream + punchy amber
       if (_oledPureBlack) {
         _oledPureBlack = false;
       }
-      if (_selectedPresetId == 'ios_liquid') {
+      if (_selectedPresetId == 'ios_liquid' || _selectedPresetId == 'ipod_steel') {
         _selectedPresetId = 'brutal_amber';
       }
+    } else if (normalized == 'classic_ipod') {
+      if (_oledPureBlack) {
+        _oledPureBlack = false;
+      }
+      _selectedPresetId = 'ipod_steel';
     } else if (normalized == 'liquid_glass' &&
-        _selectedPresetId == 'brutal_amber') {
+        (_selectedPresetId == 'brutal_amber' || _selectedPresetId == 'ipod_steel')) {
       _selectedPresetId = 'ios_liquid';
     }
     notifyListeners();
@@ -323,27 +349,6 @@ class ThemeProvider extends ChangeNotifier {
     if (value) {
       await prefs.setBool('dynamic_album_color', true);
     }
-  }
-
-  Future<void> setAnimationSpeedMultiplier(double value) async {
-    _animationSpeedMultiplier = value.clamp(0.5, 2.0);
-    notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble('anim_speed_mult_v2', _animationSpeedMultiplier);
-  }
-
-  Future<void> setPlayerSpacingMode(String mode) async {
-    _playerSpacingMode = mode;
-    notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('player_spacing_mode_v2', mode);
-  }
-
-  Future<void> setBlurIntensity(double value) async {
-    _blurIntensity = value.clamp(0.25, 1.0);
-    notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble('blur_intensity_v2', _blurIntensity);
   }
 
   Future<void> setPlayerCoverStyle(String style) async {
@@ -427,8 +432,8 @@ class ThemeProvider extends ChangeNotifier {
           hueShift: sameHue ? 34.0 : 0.0,
         );
         final ambientVibrant = HSLColor.fromColor(boostedPrimary)
-            .withSaturation(0.78)
-            .withLightness(0.56)
+            .withSaturation(0.68)
+            .withLightness(0.48)
             .toColor();
         final entry = _CachedPalettePair(
           ambient: ambientVibrant,

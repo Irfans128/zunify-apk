@@ -16,6 +16,10 @@ class UpdateInfo {
   final int apkSizeBytes;
   final String releasePageUrl;
   final DateTime? publishedAt;
+  final String? zunifyGUrl;
+  final String? zunifyGName;
+  final int zunifyGSizeBytes;
+  final bool isStandaloneVariant;
 
   const UpdateInfo({
     required this.version,
@@ -25,11 +29,44 @@ class UpdateInfo {
     required this.apkSizeBytes,
     required this.releasePageUrl,
     this.publishedAt,
+    this.zunifyGUrl,
+    this.zunifyGName,
+    this.zunifyGSizeBytes = 0,
+    this.isStandaloneVariant = false,
   });
 
   String get sizeLabel {
     if (apkSizeBytes <= 0) return '';
     return '${(apkSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  bool get hasZunifyG => zunifyGUrl != null && zunifyGUrl!.isNotEmpty;
+
+  String get zunifyGSizeLabel {
+    if (zunifyGSizeBytes <= 0) return '';
+    return '${(zunifyGSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  UpdateInfo asZunifyGDownload() {
+    final fileName = zunifyGName ?? 'ZunifyG-v1.0.0-Native-by-Fannz.apk';
+    final verMatch = RegExp(r'v(\d+\.\d+\.\d+)').firstMatch(fileName);
+    final zgVersion = verMatch?.group(1) ?? '1.0.0';
+    return UpdateInfo(
+      version: zgVersion,
+      changelog: const [
+        '- Aplikasi terpisah fokus performa ringan (~2,9 MB), dibangun native Kotlin dan Media3 ExoPlayer.',
+        '- Mode Game Mix anti-pause agar musik tetap jalan saat main game.',
+        '- Pilihan kualitas audio (Rendah, Standar, Tinggi) dan putar otomatis (radio).',
+        '- Dukungan simpan lagu offline dan playlist lokal dengan pemakaian RAM rendah.',
+        '- Tanpa Music Pet, Studio Tema, atau FLAC agar tetap ringan di HP spek rendah.',
+      ].join('\n'),
+      apkUrl: zunifyGUrl ?? apkUrl,
+      apkName: fileName,
+      apkSizeBytes: zunifyGSizeBytes,
+      releasePageUrl: releasePageUrl,
+      publishedAt: publishedAt,
+      isStandaloneVariant: true,
+    );
   }
 }
 
@@ -277,7 +314,8 @@ class UpdateService {
     void Function(double progress)? onProgress,
   }) async {
     final dir = await getTemporaryDirectory();
-    final file = File('${dir.path}/zunify-update-${info.version}.apk');
+    final prefix = info.isStandaloneVariant ? 'zunifyg' : 'zunify-update';
+    final file = File('${dir.path}/$prefix-${info.version}.apk');
     if (await file.exists() &&
         info.apkSizeBytes > 0 &&
         await file.length() == info.apkSizeBytes) {
@@ -353,16 +391,45 @@ class UpdateService {
             .toList(),
       };
 
+  Future<UpdateInfo?> fetchLatestReleaseInfo() async {
+    try {
+      final res = await http
+          .get(
+            Uri.parse(
+              'https://api.github.com/repos/$kUpdateRepo/releases/latest',
+            ),
+            headers: const {
+              'Accept': 'application/vnd.github+json',
+              'User-Agent': 'Zunify-Updater',
+            },
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final release =
+            jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+        return _parseRelease(release);
+      }
+    } catch (_) {}
+    return null;
+  }
+
   UpdateInfo? _parseRelease(Map<String, dynamic> r) {
     final tag = (r['tag_name'] ?? '').toString();
     if (tag.isEmpty) return null;
-    final assets = ((r['assets'] as List<dynamic>?) ?? [])
+    final allApks = ((r['assets'] as List<dynamic>?) ?? [])
         .cast<Map<String, dynamic>>()
         .where((a) => (a['name'] ?? '').toString().endsWith('.apk'))
+        .toList();
+    if (allApks.isEmpty) return null;
+
+    final assets = allApks
+        .where((a) => !(a['name'] ?? '').toString().startsWith('ZunifyG-'))
         .toList();
     if (assets.isEmpty) return null;
 
     final isArm64 = Platform.version.contains('arm64');
+    final isArm32 = Platform.version.contains('arm') && !isArm64;
+
     Map<String, dynamic>? pick;
     if (isArm64) {
       pick = assets.firstWhere(
@@ -377,6 +444,31 @@ class UpdateService {
       );
     }
 
+    // Match ZunifyG asset in the same GitHub Release
+    final zgAssets = allApks
+        .where((a) => (a['name'] ?? '').toString().startsWith('ZunifyG-'))
+        .toList();
+    Map<String, dynamic>? zgPick;
+    if (zgAssets.isNotEmpty) {
+      if (isArm64) {
+        zgPick = zgAssets.firstWhere(
+          (a) => a['name'].toString().contains('Lite-arm64'),
+          orElse: () => <String, dynamic>{},
+        );
+      } else if (isArm32) {
+        zgPick = zgAssets.firstWhere(
+          (a) => a['name'].toString().contains('Lite-arm32'),
+          orElse: () => <String, dynamic>{},
+        );
+      }
+      if (zgPick == null || zgPick.isEmpty) {
+        zgPick = zgAssets.firstWhere(
+          (a) => a['name'].toString().contains('Universal'),
+          orElse: () => zgAssets.first,
+        );
+      }
+    }
+
     return UpdateInfo(
       version: tag.replaceFirst(RegExp(r'^v'), ''),
       changelog: (r['body'] ?? '').toString().trim(),
@@ -385,6 +477,9 @@ class UpdateService {
       apkSizeBytes: (pick['size'] as num?)?.toInt() ?? 0,
       releasePageUrl: (r['html_url'] ?? '').toString(),
       publishedAt: DateTime.tryParse((r['published_at'] ?? '').toString()),
+      zunifyGUrl: zgPick?['browser_download_url']?.toString(),
+      zunifyGName: zgPick?['name']?.toString(),
+      zunifyGSizeBytes: (zgPick?['size'] as num?)?.toInt() ?? 0,
     );
   }
 }

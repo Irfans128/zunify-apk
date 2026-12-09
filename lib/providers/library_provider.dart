@@ -7,6 +7,30 @@ import '../models/user_profile_model.dart';
 import '../services/download_service.dart';
 import '../services/playlist_importer_service.dart';
 
+class TasteArtistSeed {
+  final String name;
+  final String thumbnailUrl;
+  final String? browseId;
+
+  const TasteArtistSeed({
+    required this.name,
+    this.thumbnailUrl = '',
+    this.browseId,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'name': name,
+        'thumbnailUrl': thumbnailUrl,
+        'browseId': browseId,
+      };
+
+  factory TasteArtistSeed.fromMap(Map<String, dynamic> m) => TasteArtistSeed(
+        name: (m['name'] ?? '').toString(),
+        thumbnailUrl: (m['thumbnailUrl'] ?? '').toString(),
+        browseId: m['browseId']?.toString(),
+      );
+}
+
 class LibraryProvider extends ChangeNotifier {
   final DownloadService _downloadService;
   final PlaylistImporterService _importerService;
@@ -16,27 +40,77 @@ class LibraryProvider extends ChangeNotifier {
     bioTagline: 'Zunify Music',
   );
   bool _hasCompletedOnboarding = false;
+  bool _hasCompletedTasteSetup = false;
+  int _tasteVersion = 0;
 
+  List<TasteArtistSeed> _tasteSeedArtists = [];
+  List<ZunifySong> _tasteSeedSongs = [];
   List<ZunifySong> _favorites = [];
   List<ZunifySong> _downloadedSongs = [];
   List<ZunifySong> _recentlyPlayed = [];
   List<ZunifyPlaylist> _playlists = [];
 
   final Map<String, double> _activeDownloadProgress = {};
+  final Map<String, ({int done, int total})> _playlistDownloadProgress = {};
+  final Set<String> _cancelledPlaylistDownloads = {};
 
   LibraryProvider(this._downloadService, this._importerService);
 
   LocalUserProfile get profile => _profile;
   bool get hasCompletedOnboarding => _hasCompletedOnboarding;
+  bool get hasCompletedTasteSetup => _hasCompletedTasteSetup;
+  int get tasteVersion => _tasteVersion;
+  List<TasteArtistSeed> get tasteSeedArtists =>
+      List.unmodifiable(_tasteSeedArtists);
+  List<ZunifySong> get tasteSeedSongs => List.unmodifiable(_tasteSeedSongs);
+  bool get hasTasteSeeds =>
+      _tasteSeedArtists.isNotEmpty || _tasteSeedSongs.isNotEmpty;
   List<ZunifySong> get favorites => List.unmodifiable(_favorites);
   List<ZunifySong> get downloadedSongs => List.unmodifiable(_downloadedSongs);
   List<ZunifySong> get recentlyPlayed => List.unmodifiable(_recentlyPlayed);
   List<ZunifyPlaylist> get playlists => List.unmodifiable(_playlists);
   Map<String, double> get activeDownloadProgress => _activeDownloadProgress;
 
+  ({int done, int total})? getPlaylistDownloadProgress(String playlistId) =>
+      _playlistDownloadProgress[playlistId];
+
+  bool isPlaylistDownloading(String playlistId) =>
+      _playlistDownloadProgress.containsKey(playlistId);
+
+  bool isPlaylistFullyDownloaded(ZunifyPlaylist pl) =>
+      pl.songs.isNotEmpty && pl.songs.every((s) => isDownloaded(s.videoId));
+
   Future<void> loadLibrary() async {
     final prefs = await SharedPreferences.getInstance();
     _hasCompletedOnboarding = prefs.getBool('onboarding_completed') ?? false;
+    _hasCompletedTasteSetup = prefs.getBool('taste_setup_completed_v3') ?? false;
+
+    final rawTasteArtists = prefs.getStringList('taste_seed_artists_v3') ?? [];
+    _tasteSeedArtists = rawTasteArtists
+        .map((s) {
+          try {
+            return TasteArtistSeed.fromMap(
+              jsonDecode(s) as Map<String, dynamic>,
+            );
+          } catch (_) {
+            return null;
+          }
+        })
+        .whereType<TasteArtistSeed>()
+        .where((a) => a.name.trim().isNotEmpty)
+        .toList();
+
+    final rawTasteSongs = prefs.getStringList('taste_seed_songs_v3') ?? [];
+    _tasteSeedSongs = rawTasteSongs
+        .map((s) {
+          try {
+            return ZunifySong.fromMap(jsonDecode(s) as Map<String, dynamic>);
+          } catch (_) {
+            return null;
+          }
+        })
+        .whereType<ZunifySong>()
+        .toList();
 
     final rawProfile = prefs.getString('local_user_profile');
     if (rawProfile != null) {
@@ -62,6 +136,7 @@ class LibraryProvider extends ChangeNotifier {
     _playlists = rawPlaylists
         .map((p) => ZunifyPlaylist.fromJson(jsonDecode(p) as Map<String, dynamic>))
         .toList();
+    _sortPlaylistsByPin();
 
     notifyListeners();
   }
@@ -74,6 +149,34 @@ class LibraryProvider extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('onboarding_completed', true);
     await prefs.setString('local_user_profile', jsonEncode(_profile.toJson()));
+  }
+
+  Future<void> saveTastePreferences({
+    required List<TasteArtistSeed> artists,
+    required List<ZunifySong> songs,
+  }) async {
+    _tasteSeedArtists = List.from(artists);
+    _tasteSeedSongs = List.from(songs);
+    _hasCompletedTasteSetup = true;
+    _tasteVersion++;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('taste_setup_completed_v3', true);
+    await prefs.setStringList(
+      'taste_seed_artists_v3',
+      _tasteSeedArtists.map((e) => jsonEncode(e.toMap())).toList(),
+    );
+    await prefs.setStringList(
+      'taste_seed_songs_v3',
+      _tasteSeedSongs.map((e) => jsonEncode(e.toMap())).toList(),
+    );
+  }
+
+  Future<void> markTasteSetupSkipped() async {
+    _hasCompletedTasteSetup = true;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('taste_setup_completed_v3', true);
   }
 
   Future<void> updateUserProfile({
@@ -164,6 +267,58 @@ class LibraryProvider extends ChangeNotifier {
     await _saveList('downloaded_songs', _downloadedSongs.map((e) => e.toMap()).toList());
   }
 
+  void cancelPlaylistDownload(String playlistId) {
+    if (_playlistDownloadProgress.containsKey(playlistId)) {
+      _cancelledPlaylistDownloads.add(playlistId);
+      notifyListeners();
+    }
+  }
+
+  /// Downloads all non-downloaded songs in a playlist sequentially with live progress
+  Future<int> downloadEntirePlaylist(
+    String playlistId, {
+    bool highQuality = true,
+  }) async {
+    if (_playlistDownloadProgress.containsKey(playlistId)) return 0;
+    final idx = _playlists.indexWhere((p) => p.id == playlistId);
+    if (idx < 0) return 0;
+
+    final pending = _playlists[idx]
+        .songs
+        .where((s) => !isDownloaded(s.videoId))
+        .toList();
+    if (pending.isEmpty) return 0;
+
+    _cancelledPlaylistDownloads.remove(playlistId);
+    _playlistDownloadProgress[playlistId] = (done: 0, total: pending.length);
+    notifyListeners();
+
+    int completed = 0;
+    try {
+      for (final song in pending) {
+        if (_cancelledPlaylistDownloads.contains(playlistId)) break;
+        final ok = await downloadSong(song, highQuality: highQuality);
+        if (ok) completed++;
+        _playlistDownloadProgress[playlistId] = (
+          done: completed,
+          total: pending.length,
+        );
+        notifyListeners();
+      }
+    } finally {
+      _cancelledPlaylistDownloads.remove(playlistId);
+      _playlistDownloadProgress.remove(playlistId);
+      notifyListeners();
+    }
+    return completed;
+  }
+
+  void _sortPlaylistsByPin() {
+    final pinned = _playlists.where((p) => p.isPinned).toList();
+    final unpinned = _playlists.where((p) => !p.isPinned).toList();
+    _playlists = [...pinned, ...unpinned];
+  }
+
   /// Create a new local playlist
   Future<void> createLocalPlaylist(String name, String description) async {
     final newPlaylist = ZunifyPlaylist(
@@ -175,6 +330,27 @@ class LibraryProvider extends ChangeNotifier {
       createdAt: DateTime.now(),
     );
     _playlists.insert(0, newPlaylist);
+    _sortPlaylistsByPin();
+    notifyListeners();
+    await _savePlaylists();
+  }
+
+  Future<void> renamePlaylist(String playlistId, String newName) async {
+    final clean = newName.trim();
+    if (clean.isEmpty) return;
+    final idx = _playlists.indexWhere((p) => p.id == playlistId);
+    if (idx < 0) return;
+    _playlists[idx] = _playlists[idx].copyWith(name: clean);
+    notifyListeners();
+    await _savePlaylists();
+  }
+
+  Future<void> togglePinPlaylist(String playlistId) async {
+    final idx = _playlists.indexWhere((p) => p.id == playlistId);
+    if (idx < 0) return;
+    final target = _playlists[idx];
+    _playlists[idx] = target.copyWith(isPinned: !target.isPinned);
+    _sortPlaylistsByPin();
     notifyListeners();
     await _savePlaylists();
   }
@@ -238,6 +414,7 @@ class LibraryProvider extends ChangeNotifier {
     final imported = await _importerService.importFromUrl(url, onProgress: onProgress);
     if (imported != null) {
       _playlists.insert(0, imported);
+      _sortPlaylistsByPin();
       notifyListeners();
       await _savePlaylists();
     }

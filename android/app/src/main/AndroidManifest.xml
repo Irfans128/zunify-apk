@@ -79,6 +79,11 @@
             </intent-filter>
         </receiver>
 
+        <!-- Android Media Output Transfer Receiver (Spotify/YT Music Native Output Switcher Support) -->
+        <receiver
+            android:name="androidx.mediarouter.media.MediaTransferReceiver"
+            android:exported="true" />
+
         <!-- Weekly Rapot Scheduled Notification Receivers -->
         <receiver
             android:exported="false"

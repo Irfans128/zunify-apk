@@ -17,6 +17,7 @@
 -keep class androidx.media.** { *; }
 -keep class androidx.media2.** { *; }
 -keep class androidx.media3.** { *; }
+-keep class androidx.mediarouter.** { *; }
 
 # Flutter Local Notifications & GSON
 -keep class com.dexterous.** { *; }

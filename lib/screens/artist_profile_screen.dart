@@ -50,7 +50,8 @@ class _ArtistProfileScreenState extends State<ArtistProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = context.watch<ThemeProvider>();
-    final player = context.watch<PlayerProvider>();
+    // Only invoke playback commands here; SongTileWidget handles its own surgical selection
+    final player = context.read<PlayerProvider>();
     final accent = theme.accentColor;
     final isBrutal = theme.isNeoBrutalism;
     final profile = _profile;
@@ -109,6 +110,7 @@ class _ArtistProfileScreenState extends State<ArtistProfileScreen> {
                         if (profile.bannerUrl.isNotEmpty)
                           CachedNetworkImage(
                             imageUrl: profile.bannerUrl,
+                            memCacheWidth: 720,
                             fit: BoxFit.cover,
                             errorWidget: (_, __, ___) => Container(
                               color: theme.subtleFill,
@@ -358,6 +360,7 @@ class _ArtistProfileScreenState extends State<ArtistProfileScreen> {
                                               imageUrl: alb.coverUrl,
                                               width: 138,
                                               height: 138,
+                                              memCacheWidth: 340,
                                               fit: BoxFit.cover,
                                               errorWidget: (_, __, ___) =>
                                                   Container(
@@ -461,6 +464,7 @@ class _ArtistProfileScreenState extends State<ArtistProfileScreen> {
                                               imageUrl: sim.avatarUrl,
                                               width: 92,
                                               height: 92,
+                                              memCacheWidth: 240,
                                               fit: BoxFit.cover,
                                               errorWidget: (_, __, ___) =>
                                                   Container(
@@ -588,7 +592,8 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = context.watch<ThemeProvider>();
-    final player = context.watch<PlayerProvider>();
+    // Only invoke playback commands here; SongTileWidget handles its own surgical selection
+    final player = context.read<PlayerProvider>();
     final accent = theme.accentColor;
     final isBrutal = theme.isNeoBrutalism;
     final tracks = _detail?.tracks ?? const [];
@@ -647,6 +652,7 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
                         imageUrl: widget.album.coverUrl,
                         width: 200,
                         height: 200,
+                        memCacheWidth: 500,
                         fit: BoxFit.cover,
                         errorWidget: (_, __, ___) => Container(
                           width: 200,

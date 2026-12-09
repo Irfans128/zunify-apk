@@ -27,13 +27,15 @@ class VinylDiscWidget extends StatefulWidget {
 }
 
 class _VinylDiscWidgetState extends State<VinylDiscWidget>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _spinController;
   late final AnimationController _spectrumController;
+  bool _appForeground = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _spinController = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 16),
@@ -42,26 +44,38 @@ class _VinylDiscWidgetState extends State<VinylDiscWidget>
       vsync: this,
       duration: const Duration(milliseconds: 1400),
     );
-    if (widget.isPlaying) {
-      _spinController.repeat();
-      _spectrumController.repeat();
-    }
+    _syncAnimationState();
   }
 
-  @override
-  void didUpdateWidget(covariant VinylDiscWidget oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.isPlaying && !_spinController.isAnimating) {
+  void _syncAnimationState() {
+    final shouldRun = widget.isPlaying && _appForeground;
+    if (shouldRun && !_spinController.isAnimating) {
       _spinController.repeat();
       _spectrumController.repeat();
-    } else if (!widget.isPlaying && _spinController.isAnimating) {
+    } else if (!shouldRun && _spinController.isAnimating) {
       _spinController.stop();
       _spectrumController.stop();
     }
   }
 
   @override
+  void didUpdateWidget(covariant VinylDiscWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncAnimationState();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final fg = state == AppLifecycleState.resumed;
+    if (_appForeground != fg) {
+      _appForeground = fg;
+      _syncAnimationState();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _spinController.dispose();
     _spectrumController.dispose();
     super.dispose();
@@ -340,33 +354,48 @@ class MiniAudioSpectrumBars extends StatefulWidget {
 }
 
 class _MiniAudioSpectrumBarsState extends State<MiniAudioSpectrumBars>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _controller;
+  bool _appForeground = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 900),
     );
-    if (widget.isPlaying) {
+    _sync();
+  }
+
+  void _sync() {
+    final shouldRun = widget.isPlaying && _appForeground;
+    if (shouldRun && !_controller.isAnimating) {
       _controller.repeat();
+    } else if (!shouldRun && _controller.isAnimating) {
+      _controller.stop();
     }
   }
 
   @override
   void didUpdateWidget(covariant MiniAudioSpectrumBars oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.isPlaying && !_controller.isAnimating) {
-      _controller.repeat();
-    } else if (!widget.isPlaying && _controller.isAnimating) {
-      _controller.stop();
+    _sync();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final fg = state == AppLifecycleState.resumed;
+    if (_appForeground != fg) {
+      _appForeground = fg;
+      _sync();
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _controller.dispose();
     super.dispose();
   }
@@ -395,7 +424,10 @@ class _MiniAudioSpectrumBarsState extends State<MiniAudioSpectrumBars>
               children: List.generate(4, (i) {
                 return Container(
                   width: 2.8,
-                  height: (widget.height * factors[i]).clamp(3.0, widget.height),
+                  height: (widget.height * factors[i]).clamp(
+                    math.min(3.0, widget.height),
+                    math.max(3.0, widget.height),
+                  ),
                   margin: const EdgeInsets.symmetric(horizontal: 1.2),
                   decoration: BoxDecoration(
                     color: widget.color,

@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'providers/library_provider.dart';
+import 'providers/pet_provider.dart';
 import 'providers/player_provider.dart';
 import 'providers/theme_provider.dart';
 import 'screens/main_shell.dart';
@@ -52,6 +54,7 @@ Future<void> main() async {
 
   final themeProvider = ThemeProvider();
   final libraryProvider = LibraryProvider(downloadService, importerService);
+  final petProvider = PetProvider();
   final playerProvider = PlayerProvider(
     audioHandler: audioHandler,
     ytMusicService: ytMusicService,
@@ -61,15 +64,16 @@ Future<void> main() async {
     rapotService: rapotService,
     libraryProvider: libraryProvider,
     themeProvider: themeProvider,
-  );
+  )..onListenSecondsRecorded = (seconds, songTitle) {
+      petProvider.recordListenedSeconds(seconds, songTitle: songTitle);
+    };
 
   await Future.wait([
     themeProvider.loadPreferences(),
     libraryProvider.loadLibrary(),
     playerProvider.initPreferences(),
+    petProvider.load(),
   ]);
-
-  await rapotService.init(username: libraryProvider.profile.username);
 
   runApp(
     MultiProvider(
@@ -77,46 +81,78 @@ Future<void> main() async {
         ChangeNotifierProvider.value(value: themeProvider),
         ChangeNotifierProvider.value(value: libraryProvider),
         ChangeNotifierProvider.value(value: playerProvider),
+        ChangeNotifierProvider.value(value: petProvider),
       ],
       child: ZunifyApp(ytMusicService: ytMusicService),
     ),
   );
+
+  // Initialize timezone DB & weekly notification schedule off the critical launch path
+  unawaited(rapotService.init(username: libraryProvider.profile.username));
 }
 
 class ZunifyApp extends StatelessWidget {
   final YTMusicService ytMusicService;
 
+  static TextTheme? _cachedLightTextTheme;
+  static TextTheme? _cachedDarkTextTheme;
+
   const ZunifyApp({super.key, required this.ytMusicService});
 
   @override
   Widget build(BuildContext context) {
-    final theme = context.watch<ThemeProvider>();
-    final isLight = theme.isLightCanvas;
+    final slice = context.select<ThemeProvider,
+        (bool, Color, Color, Color, Color, Color)>(
+      (t) => (
+        t.isLightCanvas,
+        t.scaffoldBgColor,
+        t.accentColor,
+        t.secondaryAccentColor,
+        t.cardBgColor,
+        t.textPrimary,
+      ),
+    );
+    final isLight = slice.$1;
+    final scaffoldBg = slice.$2;
+    final accent = slice.$3;
+    final secondaryAccent = slice.$4;
+    final cardBg = slice.$5;
+    final textPrimary = slice.$6;
 
     final baseTextTheme = isLight
-        ? ThemeData.light().textTheme
-        : ThemeData.dark().textTheme;
+        ? (_cachedLightTextTheme ??=
+            GoogleFonts.plusJakartaSansTextTheme(ThemeData.light().textTheme))
+        : (_cachedDarkTextTheme ??=
+            GoogleFonts.plusJakartaSansTextTheme(ThemeData.dark().textTheme));
 
     final appTheme = ThemeData(
       brightness: isLight ? Brightness.light : Brightness.dark,
-      scaffoldBackgroundColor: theme.scaffoldBgColor,
-      primaryColor: theme.accentColor,
+      scaffoldBackgroundColor: scaffoldBg,
+      primaryColor: accent,
       colorScheme: ColorScheme(
         brightness: isLight ? Brightness.light : Brightness.dark,
-        primary: theme.accentColor,
+        primary: accent,
         onPrimary: const Color(0xFF111111),
-        secondary: theme.secondaryAccentColor,
+        secondary: secondaryAccent,
         onSecondary: const Color(0xFF111111),
         error: Colors.redAccent,
         onError: Colors.white,
-        surface: theme.cardBgColor,
-        onSurface: theme.textPrimary,
+        surface: cardBg,
+        onSurface: textPrimary,
       ),
-      textTheme: GoogleFonts.plusJakartaSansTextTheme(baseTextTheme).apply(
-        bodyColor: theme.textPrimary,
-        displayColor: theme.textPrimary,
+      textTheme: baseTextTheme.apply(
+        bodyColor: textPrimary,
+        displayColor: textPrimary,
       ),
-      iconTheme: IconThemeData(color: theme.textPrimary),
+      iconTheme: IconThemeData(color: textPrimary),
+      splashFactory: NoSplash.splashFactory,
+      highlightColor: Colors.transparent,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        },
+      ),
       useMaterial3: true,
     );
 
@@ -132,6 +168,7 @@ class ZunifyApp extends StatelessWidget {
       child: MaterialApp(
         title: 'Zunify',
         debugShowCheckedModeBanner: false,
+        scrollBehavior: const _ZunifySmoothScrollBehavior(),
         themeMode: isLight ? ThemeMode.light : ThemeMode.dark,
         theme: appTheme,
         darkTheme: appTheme,
@@ -139,4 +176,12 @@ class ZunifyApp extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ZunifySmoothScrollBehavior extends MaterialScrollBehavior {
+  const _ZunifySmoothScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) =>
+      const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics());
 }

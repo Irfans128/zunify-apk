@@ -12,14 +12,24 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.AudioMixerAttributes
+import android.media.MediaRouter2
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.media.audiofx.AudioEffect
 import android.media.audiofx.BassBoost
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
+import androidx.mediarouter.app.SystemOutputSwitcherDialogController
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -58,9 +68,22 @@ class MainActivity : AudioServiceFragmentActivity() {
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var virtualizer: Virtualizer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var dynamicsProcessing: DynamicsProcessing? = null
+    private var useDynamicsForEq: Boolean = false
+    private var eqEnabledState: Boolean = false
+    private var bandLevelsMb: IntArray = intArrayOf(0, 0, 0, 0, 0)
+    private var bassBoostStrengthState: Int = 0
+    private var virtualizerStrengthState: Int = 0
+    private var loudnessEnabled: Boolean = false
+    private var loudnessGainMb: Int = 350
+    private var stereoBalance: Float = 0.0f // -1.0 (Left) .. 0.0 (Center) .. +1.0 (Right)
+    private var bitPerfectPreferred: Boolean = false
     private var currentSessionId: Int = -1
     private val mainHandler = Handler(Looper.getMainLooper())
     private var methodChannel: MethodChannel? = null
+    private var audioOutputChannel: MethodChannel? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
     private var speechRecognizer: SpeechRecognizer? = null
     private var lastPartialTranscript: String = ""
     private var pendingVoiceLang: String = "auto"
@@ -72,40 +95,12 @@ class MainActivity : AudioServiceFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableHighRefreshRate()
         ZunifyFcmHelper.initAndSubscribe(this)
     }
 
     override fun onResume() {
         super.onResume()
-        enableHighRefreshRate()
         ZunifyFcmHelper.initAndSubscribe(this)
-    }
-
-    /**
-     * Unlocks native 90Hz / 120Hz / 144Hz High Refresh Rate display mode on Android M+
-     */
-    @Suppress("DEPRECATION")
-    private fun enableHighRefreshRate() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                val display = windowManager.defaultDisplay ?: return
-                val modes = display.supportedModes ?: return
-                val currentMode = display.mode ?: return
-                val bestMode = modes
-                    .filter {
-                        it.physicalWidth == currentMode.physicalWidth &&
-                        it.physicalHeight == currentMode.physicalHeight
-                    }
-                    .maxByOrNull { it.refreshRate }
-                if (bestMode != null && bestMode.refreshRate > 60f) {
-                    val params = window.attributes
-                    params.preferredDisplayModeId = bestMode.modeId
-                    params.preferredRefreshRate = bestMode.refreshRate
-                    window.attributes = params
-                }
-            } catch (_: Exception) {}
-        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -113,6 +108,11 @@ class MainActivity : AudioServiceFragmentActivity() {
 
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel = channel
+        audioOutputChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.fannz.zunify/audio_output"
+        )
+        registerAudioDeviceWatcher()
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "initAudioEffects" -> {
@@ -120,52 +120,159 @@ class MainActivity : AudioServiceFragmentActivity() {
                     val enabled = call.argument<Boolean>("enabled") ?: false
                     try {
                         initEffects(sessionId, enabled)
-                        result.success(getEqualizerInfo())
+                        result.success(getDspStatusMap())
                     } catch (e: Exception) {
                         result.error("EQ_INIT_ERR", e.message, null)
                     }
                 }
+                "applyFullDspState" -> {
+                    val sid = call.argument<Int>("sessionId")
+                    eqEnabledState = call.argument<Boolean>("enabled") ?: eqEnabledState
+                    val bands = call.argument<List<*>>("bands")
+                    if (bands != null) {
+                        for (i in 0 until minOf(5, bands.size)) {
+                            val v = (bands[i] as? Number)?.toInt() ?: 0
+                            bandLevelsMb[i] = v.coerceIn(-1500, 1500)
+                        }
+                    }
+                    bassBoostStrengthState =
+                        (call.argument<Number>("bassBoost")?.toInt() ?: bassBoostStrengthState)
+                            .coerceIn(0, 1000)
+                    virtualizerStrengthState =
+                        (call.argument<Number>("virtualizer")?.toInt() ?: virtualizerStrengthState)
+                            .coerceIn(0, 1000)
+                    loudnessEnabled =
+                        call.argument<Boolean>("loudnessEnabled") ?: loudnessEnabled
+                    loudnessGainMb =
+                        (call.argument<Number>("loudnessGainMb")?.toInt() ?: loudnessGainMb)
+                            .coerceIn(0, 750)
+                    stereoBalance =
+                        (call.argument<Number>("stereoBalance")?.toFloat() ?: stereoBalance)
+                            .coerceIn(-1.0f, 1.0f)
+                    ensureEffectsBound(sid)
+                    applyAllDspEffects()
+                    result.success(getDspStatusMap())
+                }
+                "getDspStatus" -> {
+                    result.success(getDspStatusMap())
+                }
                 "setEnabled" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
-                    equalizer?.enabled = enabled
-                    bassBoost?.enabled = enabled
-                    virtualizer?.enabled = enabled
+                    val sid = call.argument<Int>("sessionId")
+                    eqEnabledState = enabled
+                    ensureEffectsBound(sid)
+                    applyAllDspEffects()
                     result.success(true)
                 }
                 "setBandLevel" -> {
-                    val band: Short = (call.argument<Int>("band") ?: 0).toShort()
-                    val level: Short = (call.argument<Int>("level") ?: 0).toShort()
-                    try {
-                        equalizer?.setBandLevel(band, level)
-                        result.success(true)
-                    } catch (e: Exception) {
-                        result.error("EQ_BAND_ERR", e.message, null)
-                    }
+                    val band = (call.argument<Int>("band") ?: 0).coerceIn(0, 4)
+                    val level = (call.argument<Int>("level") ?: 0).coerceIn(-1500, 1500)
+                    val sid = call.argument<Int>("sessionId")
+                    bandLevelsMb[band] = level
+                    ensureEffectsBound(sid)
+                    applyEqualizerAndBassEffects()
+                    result.success(true)
                 }
                 "setBassBoost" -> {
-                    val strength: Short = (call.argument<Int>("strength") ?: 0).coerceIn(0, 1000).toShort()
-                    try {
-                        if (bassBoost?.strengthSupported == true) {
-                            bassBoost?.setStrength(strength)
-                        }
-                        result.success(true)
-                    } catch (e: Exception) {
-                        result.error("BASS_ERR", e.message, null)
-                    }
+                    val strength = (call.argument<Int>("strength") ?: 0).coerceIn(0, 1000)
+                    val sid = call.argument<Int>("sessionId")
+                    bassBoostStrengthState = strength
+                    ensureEffectsBound(sid)
+                    applyEqualizerAndBassEffects()
+                    result.success(true)
                 }
                 "setVirtualizer" -> {
-                    val strength: Short = (call.argument<Int>("strength") ?: 0).coerceIn(0, 1000).toShort()
+                    val strength = (call.argument<Int>("strength") ?: 0).coerceIn(0, 1000)
+                    val sid = call.argument<Int>("sessionId")
+                    virtualizerStrengthState = strength
+                    ensureEffectsBound(sid)
+                    applyVirtualizerEffect()
+                    result.success(true)
+                }
+                "setLoudnessEnhancer" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    val gainMb = (call.argument<Int>("gainMb") ?: 350).coerceIn(0, 750)
+                    val sid = call.argument<Int>("sessionId")
+                    loudnessEnabled = enabled
+                    loudnessGainMb = gainMb
+                    ensureEffectsBound(sid)
+                    applyLoudnessSettings()
+                    syncDynamicsProcessingMasterEnabled()
+                    result.success(true)
+                }
+                "setStereoBalance" -> {
+                    val bal = (call.argument<Double>("balance") ?: 0.0).toFloat().coerceIn(-1.0f, 1.0f)
+                    val sid = call.argument<Int>("sessionId")
+                    stereoBalance = bal
+                    ensureEffectsBound(sid)
+                    applyStereoBalanceSettings()
+                    syncDynamicsProcessingMasterEnabled()
+                    result.success(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null)
+                }
+                "getSystemMonoAudio" -> {
+                    val isMono = try {
+                        Settings.System.getInt(contentResolver, "master_mono", 0) == 1
+                    } catch (_: Exception) {
+                        false
+                    }
+                    result.success(isMono)
+                }
+                "openMonoAudioSettings" -> {
                     try {
-                        if (virtualizer?.strengthSupported == true) {
-                            virtualizer?.setStrength(strength)
+                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
+                        startActivity(intent)
                         result.success(true)
-                    } catch (e: Exception) {
-                        result.error("VIRT_ERR", e.message, null)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "getUsbDacStatus" -> {
+                    result.success(queryUsbDacStatus())
+                }
+                "setBitPerfectUsbDac" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    bitPerfectPreferred = enabled
+                    result.success(applyBitPerfectUsbDac(enabled))
+                }
+                "getAudioOutputState" -> {
+                    result.success(queryAudioOutputState())
+                }
+                "setMediaVolume" -> {
+                    val vol = (call.argument<Double>("volume") ?: 0.5).coerceIn(0.0, 1.0)
+                    result.success(applyMediaVolume(vol))
+                }
+                "openSystemOutputSwitcher" -> {
+                    result.success(launchSystemMediaOutputSwitcher())
+                }
+                "openSoundSettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_SOUND_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "openBluetoothSettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
                     }
                 }
                 "getNetworkType" -> {
                     result.success(detectNetworkType())
+                }
+                "getNetworkQualityInfo" -> {
+                    result.success(detectNetworkQualityInfo())
                 }
                 "createStoryVideo" -> {
                     val imagePath = call.argument<String>("imagePath") ?: ""
@@ -663,12 +770,15 @@ class MainActivity : AudioServiceFragmentActivity() {
                         val ratio = maxDim.toFloat() / maxOf(rawBmp.width, rawBmp.height).toFloat()
                         val nw = (rawBmp.width * ratio).toInt().coerceAtLeast(1)
                         val nh = (rawBmp.height * ratio).toInt().coerceAtLeast(1)
-                        Bitmap.createScaledBitmap(rawBmp, nw, nh, true)
+                        Bitmap.createScaledBitmap(rawBmp, nw, nh, true).also {
+                            if (it != rawBmp) rawBmp.recycle()
+                        }
                     } else {
                         rawBmp
                     }
                     val baos = ByteArrayOutputStream()
                     scaledBmp.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                    scaledBmp.recycle()
                     val jpgBytes = baos.toByteArray()
                     val outFile = File(cacheDir, "notif_picked_${System.currentTimeMillis()}.jpg")
                     outFile.writeBytes(jpgBytes)
@@ -702,6 +812,113 @@ class MainActivity : AudioServiceFragmentActivity() {
             }
         } catch (_: Exception) {
             "wifi"
+        }
+    }
+
+    private fun detectNetworkQualityInfo(): Map<String, Any> {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return mapOf(
+                    "transport" to "wifi",
+                    "isMetered" to false,
+                    "downstreamKbps" to 25000,
+                    "recommendedTier" to "high",
+                    "label" to "Wi-Fi"
+                )
+            val net = cm.activeNetwork
+                ?: return mapOf(
+                    "transport" to "none",
+                    "isMetered" to true,
+                    "downstreamKbps" to 0,
+                    "recommendedTier" to "low",
+                    "label" to "Offline"
+                )
+            val caps = cm.getNetworkCapabilities(net)
+                ?: return mapOf(
+                    "transport" to "wifi",
+                    "isMetered" to false,
+                    "downstreamKbps" to 15000,
+                    "recommendedTier" to "high",
+                    "label" to "Wi-Fi"
+                )
+            val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            val isEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            val isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+            val isMetered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val kbps = try { caps.linkDownstreamBandwidthKbps } catch (_: Exception) { 0 }
+
+            val transport = when {
+                isEthernet -> "ethernet"
+                isWifi -> "wifi"
+                isCellular -> "cellular"
+                else -> "wifi"
+            }
+
+            // Auto quality ceiling is 'high' (AAC+ 160-256k); Lossless FLAC stays manual
+            val recommendedTier: String
+            val label: String
+            when (transport) {
+                "ethernet" -> {
+                    recommendedTier = "high"
+                    label = "Ethernet"
+                }
+                "wifi" -> {
+                    when {
+                        kbps in 1..1499 -> {
+                            recommendedTier = "low"
+                            label = "Wi-Fi Lemah"
+                        }
+                        kbps in 1500..4499 -> {
+                            recommendedTier = "standard"
+                            label = "Wi-Fi Sedang"
+                        }
+                        else -> {
+                            recommendedTier = "high"
+                            label = "Wi-Fi"
+                        }
+                    }
+                }
+                "cellular" -> {
+                    when {
+                        kbps in 1..1799 -> {
+                            recommendedTier = "low"
+                            label = "Seluler Lemah"
+                        }
+                        kbps in 1800..6999 -> {
+                            recommendedTier = "standard"
+                            label = "Seluler 4G"
+                        }
+                        kbps >= 7000 -> {
+                            recommendedTier = "high"
+                            label = if (kbps >= 35000) "Seluler 5G/4G+" else "Seluler Cepat"
+                        }
+                        else -> {
+                            recommendedTier = "standard"
+                            label = "Data Seluler"
+                        }
+                    }
+                }
+                else -> {
+                    recommendedTier = "standard"
+                    label = "Jaringan"
+                }
+            }
+
+            mapOf(
+                "transport" to transport,
+                "isMetered" to isMetered,
+                "downstreamKbps" to kbps,
+                "recommendedTier" to recommendedTier,
+                "label" to label
+            )
+        } catch (_: Exception) {
+            mapOf(
+                "transport" to "wifi",
+                "isMetered" to false,
+                "downstreamKbps" to 15000,
+                "recommendedTier" to "high",
+                "label" to "Wi-Fi"
+            )
         }
     }
 
@@ -970,18 +1187,397 @@ class MainActivity : AudioServiceFragmentActivity() {
         }
     }
 
+    private fun broadcastAudioEffectSession(sessionId: Int, open: Boolean) {
+        if (sessionId <= 0) return
+        try {
+            val intent = Intent(
+                if (open) AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION
+                else AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION
+            ).apply {
+                putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
+                putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
+                putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
+            }
+            sendBroadcast(intent)
+        } catch (_: Exception) {}
+    }
+
+    private fun ensureEffectsBound(sessionId: Int?) {
+        if (sessionId != null && sessionId > 0) {
+            val needInit = sessionId != currentSessionId ||
+                (equalizer == null && dynamicsProcessing == null)
+            if (needInit) {
+                initEffects(sessionId, eqEnabledState)
+            }
+        }
+    }
+
     private fun initEffects(sessionId: Int, enabled: Boolean) {
-        if (sessionId != currentSessionId && sessionId > 0) {
+        eqEnabledState = enabled
+        if (sessionId > 0 && (sessionId != currentSessionId || (equalizer == null && dynamicsProcessing == null))) {
             releaseEffects()
             currentSessionId = sessionId
-            equalizer = Equalizer(0, sessionId).apply { this.enabled = enabled }
-            bassBoost = BassBoost(0, sessionId).apply { this.enabled = enabled }
-            virtualizer = Virtualizer(0, sessionId).apply { this.enabled = enabled }
-        } else {
-            equalizer?.enabled = enabled
-            bassBoost?.enabled = enabled
-            virtualizer?.enabled = enabled
+            useDynamicsForEq = false
+            broadcastAudioEffectSession(sessionId, open = true)
+
+            // 1. Primary Universal Hardware 5-Band Equalizer & BassBoost (Works across ALL OEM Android HALs)
+            equalizer = try {
+                Equalizer(100, sessionId)
+            } catch (_: Exception) {
+                try {
+                    Equalizer(0, sessionId)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            bassBoost = try {
+                BassBoost(100, sessionId)
+            } catch (_: Exception) {
+                try {
+                    BassBoost(0, sessionId)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+
+            // 2. DynamicsProcessing (Android 9+): True L/R Stereo Balance,
+            //    Limiter, and automatic Pre-EQ fallback if hardware Equalizer is unavailable.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    val dpConfig = DynamicsProcessing.Config.Builder(
+                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                        2,
+                        true, 5,
+                        false, 0,
+                        false, 0,
+                        true
+                    ).build()
+                    val dp = try {
+                        DynamicsProcessing(100, sessionId, dpConfig)
+                    } catch (_: Exception) {
+                        DynamicsProcessing(0, sessionId, dpConfig)
+                    }
+                    val limiter = DynamicsProcessing.Limiter(
+                        true,
+                        true,
+                        0,
+                        1.0f,
+                        60.0f,
+                        10.0f,
+                        -0.5f,
+                        0.0f
+                    )
+                    dp.setLimiterAllChannelsTo(limiter)
+                    dynamicsProcessing = dp
+                } catch (_: Exception) {
+                    dynamicsProcessing = null
+                }
+            }
+
+            // 3. Virtualizer 3D Spatial Width (isolated so deprecated OEM HAL never kills other effects!)
+            virtualizer = try {
+                Virtualizer(100, sessionId)
+            } catch (_: Exception) {
+                try {
+                    Virtualizer(0, sessionId)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+
+            // 4. LoudnessEnhancer (Auto-Gain Normalization)
+            loudnessEnhancer = try {
+                LoudnessEnhancer(sessionId)
+            } catch (_: Exception) {
+                null
+            }
         }
+
+        applyAllDspEffects()
+    }
+
+    private fun applyAllDspEffects() {
+        applyEqualizerAndBassEffects()
+        applyStereoBalanceSettings()
+        applyVirtualizerEffect()
+        applyLoudnessSettings()
+        syncDynamicsProcessingMasterEnabled()
+    }
+
+    private fun interpolateBandLevelForFreq(freqHz: Float, levels: IntArray): Int {
+        val anchors = floatArrayOf(60f, 230f, 910f, 3600f, 14000f)
+        if (freqHz <= anchors.first()) return levels.first()
+        if (freqHz >= anchors.last()) return levels.last()
+        val logF = kotlin.math.ln(freqHz.toDouble())
+        for (i in 0 until anchors.size - 1) {
+            if (freqHz <= anchors[i + 1]) {
+                val log0 = kotlin.math.ln(anchors[i].toDouble())
+                val log1 = kotlin.math.ln(anchors[i + 1].toDouble())
+                val t = ((logF - log0) / (log1 - log0)).coerceIn(0.0, 1.0)
+                return (levels[i] + (levels[i + 1] - levels[i]) * t).toInt()
+            }
+        }
+        return levels.last()
+    }
+
+    private fun applyEqualizerAndBassEffects() {
+        val cutoffs = floatArrayOf(120f, 450f, 1800f, 6800f, 20000f)
+        var hardwareEqWorking = false
+
+        // Step A: Try native Android Equalizer + BassBoost first (universal OEM HAL compatibility)
+        val eq = equalizer
+        if (eq != null) {
+            try {
+                val bb = bassBoost
+                var hardwareBassWorks = false
+                if (bb != null) {
+                    try {
+                        val str = bassBoostStrengthState.coerceIn(0, 1000).toShort()
+                        val wantBb = eqEnabledState && str > 0
+                        if (bb.strengthSupported) {
+                            bb.setStrength(if (wantBb) str else 0)
+                            val bbRc = bb.setEnabled(wantBb)
+                            hardwareBassWorks = !wantBb || (bbRc == AudioEffect.SUCCESS && bb.enabled)
+                        } else {
+                            bb.enabled = false
+                        }
+                    } catch (_: Exception) {
+                        hardwareBassWorks = false
+                    }
+                }
+
+                // If OEM HAL lacks BassBoost strength support, blend clean sub-bass contour into bands 0-1
+                val effectiveLevels = bandLevelsMb.copyOf()
+                if (!hardwareBassWorks && eqEnabledState && bassBoostStrengthState > 0) {
+                    val bassNorm = bassBoostStrengthState.coerceIn(0, 1000) / 1000.0f
+                    effectiveLevels[0] = (effectiveLevels[0] + (bassNorm * 520f).toInt()).coerceIn(-1500, 1500)
+                    effectiveLevels[1] = (effectiveLevels[1] + (bassNorm * 240f).toInt()).coerceIn(-1500, 1500)
+                }
+
+                val rc = eq.setEnabled(eqEnabledState)
+                val isReallyEnabled = !eqEnabledState || (rc == AudioEffect.SUCCESS && eq.enabled)
+                if (isReallyEnabled) {
+                    if (eqEnabledState) {
+                        val numBands = eq.numberOfBands.toInt()
+                        val range = eq.bandLevelRange
+                        val minMb = range[0].toInt()
+                        val maxMb = range[1].toInt()
+                        for (b in 0 until numBands) {
+                            val targetMb = if (numBands == 5) {
+                                effectiveLevels[b]
+                            } else {
+                                val centerHz = (eq.getCenterFreq(b.toShort()) / 1000f).coerceAtLeast(30f)
+                                interpolateBandLevelForFreq(centerHz, effectiveLevels)
+                            }
+                            eq.setBandLevel(b.toShort(), targetMb.coerceIn(minMb, maxMb).toShort())
+                        }
+                    }
+                    hardwareEqWorking = true
+                }
+            } catch (_: Exception) {
+                hardwareEqWorking = false
+            }
+        }
+
+        useDynamicsForEq = !hardwareEqWorking &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            dynamicsProcessing != null
+
+        // Step B: Keep DynamicsProcessing Pre-EQ synced (either active fallback OR cleanly bypassed!)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null) {
+            try {
+                val dp = dynamicsProcessing!!
+                val preActive = useDynamicsForEq && eqEnabledState
+                if (preActive && !dp.enabled) {
+                    dp.enabled = true
+                }
+                val preEq = DynamicsProcessing.Eq(true, preActive, 5)
+                val bassNorm = (bassBoostStrengthState.coerceIn(0, 1000) / 1000.0f)
+                val bassSubDb = bassNorm * 7.5f
+                val bassLowDb = bassNorm * 3.5f
+                for (i in 0 until 5) {
+                    val baseDb = bandLevelsMb[i] / 100.0f
+                    val gainDb = when (i) {
+                        0 -> (baseDb + bassSubDb).coerceIn(-15.0f, 15.0f)
+                        1 -> (baseDb + bassLowDb).coerceIn(-15.0f, 15.0f)
+                        else -> baseDb.coerceIn(-15.0f, 15.0f)
+                    }
+                    val bandObj = DynamicsProcessing.EqBand(
+                        preActive,
+                        cutoffs[i],
+                        if (preActive) gainDb else 0.0f
+                    )
+                    preEq.setBand(i, bandObj)
+                }
+                dp.setPreEqAllChannelsTo(preEq)
+                if (preActive) {
+                    for (i in 0 until 5) {
+                        dp.setPreEqBandAllChannelsTo(i, preEq.getBand(i))
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        syncDynamicsProcessingMasterEnabled()
+    }
+
+    private fun applyVirtualizerEffect() {
+        val virt = virtualizer ?: return
+        try {
+            val effective = (if (eqEnabledState) virtualizerStrengthState else 0)
+                .coerceIn(0, 1000)
+            if (virt.strengthSupported) {
+                virt.setStrength(effective.toShort())
+            }
+            virt.enabled = effective > 0
+        } catch (_: Exception) {}
+    }
+
+    private fun applyLoudnessSettings() {
+        val le = loudnessEnhancer ?: return
+        try {
+            le.setTargetGain(if (loudnessEnabled) loudnessGainMb else 0)
+            le.enabled = loudnessEnabled
+        } catch (_: Exception) {}
+    }
+
+    private fun applyStereoBalanceSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        val dp = dynamicsProcessing ?: return
+        try {
+            val b = stereoBalance.coerceIn(-1.0f, 1.0f)
+            if (kotlin.math.abs(b) < 0.015f) {
+                dp.setInputGainbyChannel(0, 0.0f)
+                dp.setInputGainbyChannel(1, 0.0f)
+            } else {
+                if (!dp.enabled) {
+                    dp.enabled = true
+                }
+                val leftDb = if (b > 0f) {
+                    if (b >= 0.96f) -60.0f
+                    else (20.0 * kotlin.math.log10((1.0 - b).coerceAtLeast(0.01))).toFloat()
+                } else 0.0f
+                val rightDb = if (b < 0f) {
+                    if (b <= -0.96f) -60.0f
+                    else (20.0 * kotlin.math.log10((1.0 + b).coerceAtLeast(0.01))).toFloat()
+                } else 0.0f
+                dp.setInputGainbyChannel(0, leftDb)
+                dp.setInputGainbyChannel(1, rightDb)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun syncDynamicsProcessingMasterEnabled() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        val dp = dynamicsProcessing ?: return
+        try {
+            // Keep transparent -0.5 dB soft Limiter enabled whenever EQ/BassBoost or Loudness is active
+            // (preEq stays disabled when hardware Equalizer works, so EQ is never doubled while clipping is prevented!)
+            val needDp = eqEnabledState ||
+                loudnessEnabled ||
+                kotlin.math.abs(stereoBalance) >= 0.015f
+            dp.enabled = needDp
+        } catch (_: Exception) {}
+    }
+
+    private fun getDspStatusMap(): Map<String, Any> {
+        val usingDp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            dynamicsProcessing != null &&
+            useDynamicsForEq
+        val hasDp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null
+        val hwEqReady = equalizer != null
+        val eqActiveNow = try {
+            if (!eqEnabledState) false
+            else if (hwEqReady && !useDynamicsForEq) equalizer?.enabled == true
+            else if (usingDp) dynamicsProcessing?.enabled == true
+            else false
+        } catch (_: Exception) {
+            false
+        }
+        return mapOf(
+            "sessionBound" to (currentSessionId > 0),
+            "sessionId" to currentSessionId,
+            "usingDynamicsProcessing" to usingDp,
+            "eqReady" to (hwEqReady || hasDp),
+            "eqActive" to eqActiveNow,
+            "balanceReady" to hasDp
+        )
+    }
+
+    private fun findConnectedUsbAudioDevice(am: AudioManager): AudioDeviceInfo? {
+        return try {
+            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { dev ->
+                dev.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    dev.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun queryUsbDacStatus(): Map<String, Any> {
+        val apiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val usbDev = am?.let { findConnectedUsbAudioDevice(it) }
+        val usbConnected = usbDev != null
+        val dacName = usbDev?.productName?.toString()?.trim().orEmpty()
+            .ifEmpty { if (usbConnected) "USB Audio DAC" else "" }
+        var bitPerfectSupported = false
+        var maxSampleRate = 48000
+
+        if (apiSupported && am != null && usbDev != null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        ) {
+            try {
+                val attrsList = am.getSupportedMixerAttributes(usbDev)
+                val bpList = attrsList.filter {
+                    it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
+                }
+                bitPerfectSupported = bpList.isNotEmpty()
+                maxSampleRate = bpList.maxOfOrNull { it.format.sampleRate }
+                    ?: (usbDev.sampleRates.maxOrNull() ?: 48000)
+            } catch (_: Exception) {}
+        } else if (usbDev != null) {
+            maxSampleRate = usbDev.sampleRates.maxOrNull() ?: 48000
+        }
+
+        return mapOf(
+            "supportedApi" to apiSupported,
+            "usbConnected" to usbConnected,
+            "dacName" to dacName,
+            "bitPerfectSupported" to bitPerfectSupported,
+            "bitPerfectActive" to (bitPerfectPreferred && bitPerfectSupported),
+            "maxSampleRate" to maxSampleRate,
+        )
+    }
+
+    private fun applyBitPerfectUsbDac(enabled: Boolean): Map<String, Any> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                val usbDev = am?.let { findConnectedUsbAudioDevice(it) }
+                if (am != null && usbDev != null) {
+                    val mediaAttrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                    if (enabled) {
+                        val supported = am.getSupportedMixerAttributes(usbDev)
+                        val bestBitPerfect = supported
+                            .filter {
+                                it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
+                            }
+                            .maxByOrNull { it.format.sampleRate }
+                        if (bestBitPerfect != null) {
+                            am.setPreferredMixerAttributes(mediaAttrs, usbDev, bestBitPerfect)
+                        }
+                    } else {
+                        am.clearPreferredMixerAttributes(mediaAttrs, usbDev)
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        return queryUsbDacStatus()
     }
 
     private fun getEqualizerInfo(): Map<String, Any> {
@@ -1007,17 +1603,338 @@ class MainActivity : AudioServiceFragmentActivity() {
     }
 
     private fun releaseEffects() {
+        if (currentSessionId > 0) {
+            broadcastAudioEffectSession(currentSessionId, open = false)
+        }
         try {
             equalizer?.release()
+        } catch (_: Exception) {}
+        try {
             bassBoost?.release()
+        } catch (_: Exception) {}
+        try {
             virtualizer?.release()
+        } catch (_: Exception) {}
+        try {
+            loudnessEnhancer?.release()
+        } catch (_: Exception) {}
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                dynamicsProcessing?.release()
+            }
         } catch (_: Exception) {}
         equalizer = null
         bassBoost = null
         virtualizer = null
+        loudnessEnhancer = null
+        dynamicsProcessing = null
+        useDynamicsForEq = false
+    }
+
+    private fun registerAudioDeviceWatcher() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            audioDeviceCallback?.let { am.unregisterAudioDeviceCallback(it) }
+            val cb = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    mainHandler.post {
+                        try {
+                            audioOutputChannel?.invokeMethod("onAudioDevicesChanged", queryAudioOutputState())
+                        } catch (_: Exception) {}
+                    }
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    mainHandler.post {
+                        try {
+                            audioOutputChannel?.invokeMethod("onAudioDevicesChanged", queryAudioOutputState())
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+            audioDeviceCallback = cb
+            am.registerAudioDeviceCallback(cb, mainHandler)
+        } catch (_: Exception) {}
+    }
+
+    private fun categorizeOutputType(type: Int): String {
+        return when (type) {
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "bluetooth"
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_AUX_LINE -> "wired"
+            AudioDeviceInfo.TYPE_USB_DEVICE,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_USB_ACCESSORY -> "usb"
+            else -> {
+                if (Build.VERSION.SDK_INT >= 31 &&
+                    (type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                     type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+                ) {
+                    "bluetooth"
+                } else {
+                    "other"
+                }
+            }
+        }
+    }
+
+    private fun isMediaRelevantOutput(type: Int): Boolean {
+        if (type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+            type == AudioDeviceInfo.TYPE_USB_HEADSET
+        ) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= 31 &&
+            (type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+             type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun friendlyDeviceName(dev: AudioDeviceInfo, category: String): String {
+        if (category == "speaker") return "Speaker Ponsel"
+        val raw = dev.productName?.toString()?.trim() ?: ""
+        val model = Build.MODEL?.trim() ?: ""
+        if (raw.isNotEmpty() && !raw.equals(model, ignoreCase = true) && raw.length <= 42) {
+            return raw
+        }
+        return when (category) {
+            "bluetooth" -> "TWS / Bluetooth"
+            "wired" -> "Headset Kabel"
+            "usb" -> "USB-C DAC / Audio"
+            else -> "Perangkat Audio"
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun queryAudioOutputState(): Map<String, Any> {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am == null) {
+            return mapOf(
+                "devices" to emptyList<Map<String, Any>>(),
+                "activeDeviceId" to -1,
+                "activeDeviceName" to "Speaker Ponsel",
+                "activeCategory" to "speaker",
+                "volume" to 0.5,
+                "currentVolume" to 7,
+                "maxVolume" to 15,
+            )
+        }
+
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVol)
+        val volRatio = curVol.toDouble() / maxVol.toDouble()
+
+        // 1. Determine ground-truth active media output device ID(s)
+        val activeIds = mutableSetOf<Int>()
+        var routerActiveCategory: String? = null
+        var routerActiveName: String? = null
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+                val routed = am.getAudioDevicesForAttributes(attrs)
+                for (d in routed) {
+                    activeIds.add(d.id)
+                }
+            } catch (_: Exception) {}
+        }
+
+        if (activeIds.isEmpty() && Build.VERSION.SDK_INT >= 30) {
+            try {
+                val router = MediaRouter2.getInstance(this)
+                val selected = router.systemController.selectedRoutes
+                val first = selected.firstOrNull()
+                if (first != null) {
+                    routerActiveName = first.name?.toString()?.trim()
+                    val rt = first.type
+                    routerActiveCategory = when (rt) {
+                        android.media.MediaRoute2Info.TYPE_BLUETOOTH_A2DP,
+                        26 /* TYPE_BLE_HEADSET */ -> "bluetooth"
+                        android.media.MediaRoute2Info.TYPE_WIRED_HEADSET,
+                        android.media.MediaRoute2Info.TYPE_WIRED_HEADPHONES -> "wired"
+                        android.media.MediaRoute2Info.TYPE_USB_DEVICE,
+                        android.media.MediaRoute2Info.TYPE_USB_HEADSET -> "usb"
+                        else -> "speaker"
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        // 2. Collect connected media-relevant output devices (deduped cleanly)
+        val rawDevices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val seenKeys = mutableSetOf<String>()
+        val resultList = mutableListOf<Map<String, Any>>()
+
+        var activeDeviceId = -1
+        var activeDeviceName = "Speaker Ponsel"
+        var activeCategory = "speaker"
+
+        // Sort so external devices (Bluetooth/USB/Wired) appear before Built-in Speaker
+        val sortedDevices = rawDevices
+            .filter { isMediaRelevantOutput(it.type) }
+            .sortedBy {
+                when (categorizeOutputType(it.type)) {
+                    "bluetooth" -> 0
+                    "usb" -> 1
+                    "wired" -> 2
+                    else -> 3
+                }
+            }
+
+        // Fallback priority detection if neither API 33 nor MediaRouter2 reported active
+        val fallbackActiveCat = when {
+            sortedDevices.any { categorizeOutputType(it.type) == "usb" } -> "usb"
+            sortedDevices.any { categorizeOutputType(it.type) == "wired" } -> "wired"
+            am.isBluetoothA2dpOn || sortedDevices.any { categorizeOutputType(it.type) == "bluetooth" } -> "bluetooth"
+            else -> "speaker"
+        }
+
+        for (dev in sortedDevices) {
+            val cat = categorizeOutputType(dev.type)
+            val name = friendlyDeviceName(dev, cat)
+            val dedupKey = "$cat:${name.lowercase()}"
+            if (!seenKeys.add(dedupKey)) continue
+
+            val isActive = when {
+                activeIds.isNotEmpty() -> activeIds.contains(dev.id)
+                routerActiveCategory != null -> cat == routerActiveCategory
+                else -> cat == fallbackActiveCat && activeDeviceId == -1
+            }
+
+            if (isActive && activeDeviceId == -1) {
+                activeDeviceId = dev.id
+                activeDeviceName = if (routerActiveName != null &&
+                    routerActiveName.isNotEmpty() &&
+                    cat == "bluetooth" &&
+                    name == "TWS / Bluetooth"
+                ) {
+                    routerActiveName
+                } else {
+                    name
+                }
+                activeCategory = cat
+            }
+
+            val maxRate = try {
+                dev.sampleRates?.maxOrNull() ?: 48000
+            } catch (_: Exception) {
+                48000
+            }
+
+            resultList.add(
+                mapOf(
+                    "id" to dev.id,
+                    "name" to name,
+                    "category" to cat,
+                    "isActive" to isActive,
+                    "maxSampleRate" to maxRate,
+                )
+            )
+        }
+
+        // Ensure Speaker Ponsel always exists in the list even on exotic ROMs
+        if (resultList.none { it["category"] == "speaker" }) {
+            val spkActive = activeDeviceId == -1
+            if (spkActive) {
+                activeDeviceName = "Speaker Ponsel"
+                activeCategory = "speaker"
+            }
+            resultList.add(
+                mapOf(
+                    "id" to 0,
+                    "name" to "Speaker Ponsel",
+                    "category" to "speaker",
+                    "isActive" to spkActive,
+                    "maxSampleRate" to 48000,
+                )
+            )
+        }
+
+        return mapOf(
+            "devices" to resultList,
+            "activeDeviceId" to activeDeviceId,
+            "activeDeviceName" to activeDeviceName,
+            "activeCategory" to activeCategory,
+            "volume" to volRatio,
+            "currentVolume" to curVol,
+            "maxVolume" to maxVol,
+        )
+    }
+
+    private fun applyMediaVolume(volumeRatio: Double): Map<String, Any> {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (am != null) {
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val target = Math.round(volumeRatio * maxVol).toInt().coerceIn(0, maxVol)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+            }
+        } catch (_: Exception) {}
+        return queryAudioOutputState()
+    }
+
+    private fun launchSystemMediaOutputSwitcher(): Map<String, Any> {
+        // Tier 1: Official Android 14+ (API 34+) MediaRouter2 System Output Switcher
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                val router = MediaRouter2.getInstance(this)
+                if (router.showSystemOutputSwitcher()) {
+                    return mapOf("opened" to true, "mode" to "system_switcher")
+                }
+            } catch (_: Exception) {}
+        }
+
+        // Tier 2: Official AndroidX MediaRouter SystemOutputSwitcherDialogController (Android 11-15)
+        // Unlike raw SystemUI broadcasts (which OEMs silently drop), this returns true ONLY when
+        // Android actually resolves & launches a working output switcher dialog!
+        try {
+            if (SystemOutputSwitcherDialogController.showDialog(this)) {
+                return mapOf("opened" to true, "mode" to "system_switcher")
+            }
+        } catch (_: Exception) {}
+
+        // Tier 3: Android 10+ Interactive System Volume & Output Panel (always shows visible UI!)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val panelIntent = Intent(Settings.Panel.ACTION_VOLUME).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(panelIntent)
+                return mapOf("opened" to true, "mode" to "volume_panel")
+            } catch (_: Exception) {}
+        }
+
+        // Tier 4: Bluetooth Settings fallback
+        return try {
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+            mapOf("opened" to true, "mode" to "bluetooth_settings")
+        } catch (_: Exception) {
+            mapOf("opened" to false, "mode" to "none")
+        }
     }
 
     override fun onDestroy() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            audioDeviceCallback?.let { am?.unregisterAudioDeviceCallback(it) }
+        } catch (_: Exception) {}
+        audioDeviceCallback = null
+        audioOutputChannel = null
         destroySpeechRecognizer()
         methodChannel = null
         releaseEffects()
